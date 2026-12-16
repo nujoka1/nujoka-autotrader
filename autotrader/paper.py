@@ -59,6 +59,8 @@ def benchmark(quotes, strategy, limits=Limits(), window=20):
     USD account, EUR/USD-like linear quote currency. No intrainterval stop
     guarantee. Loss limits are evaluated at realized exits; gaps may exceed
     them. No overnight financing or actual broker margin specifications.
+    Entries use a fixed UTC cutoff, never the next quote's date.
+    Unexpected gaps are realized at the next observed quote.
     """
     q = tuple(quotes)
     obs = signals((Bar(x.time,(x.bid+x.ask)/2) for x in q),strategy,window)
@@ -83,7 +85,7 @@ def benchmark(quotes, strategy, limits=Limits(), window=20):
             rejected += 1
             continue
         spread = entry.ask-entry.bid
-        if spread > limits.max_spread or exit.time.astimezone(timezone.utc).date() != today:
+        if spread > limits.max_spread or entry.time.astimezone(timezone.utc).hour == 23:
             rejected += 1
             continue
         cap = min(limits.max_units,equity*limits.leverage/(entry.ask+limits.slippage))

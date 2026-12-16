@@ -4,6 +4,8 @@ import hashlib
 import io
 import lzma
 import struct
+import time
+from urllib.error import HTTPError
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 from urllib.request import urlopen
@@ -52,8 +54,7 @@ def fetch_hour(hour):
         raise ValueError("UTC hour required")
     url = ("https://datafeed.dukascopy.com/datafeed/EURUSD/"
            f"{hour.year:04d}/{hour.month-1:02d}/{hour.day:02d}/{hour.hour:02d}h_ticks.bi5")
-    with urlopen(url,timeout=20) as response:
-        blob = response.read(MAX_COMPRESSED+1)
+    blob = download(url)
     if not blob or len(blob)>MAX_COMPRESSED:
         raise ValueError("invalid response size")
     return url, blob
@@ -80,3 +81,47 @@ def csv_bytes(quotes):
     for q in quotes:
         writer.writerow([q.time.isoformat(),str(q.bid),str(q.ask)])
     return stream.getvalue().encode("utf-8")
+
+
+def download(url, opener=urlopen, sleeper=time.sleep):
+    """At most three attempts; honor numeric Retry-After up to 30 seconds.
+    Longer or unrecognized provider delays abort rather than bypass limits.
+    """
+    for attempt in range(3):
+        try:
+            with opener(url, timeout=20) as response:
+                return response.read(MAX_COMPRESSED+1)
+        except HTTPError as exc:
+            if exc.code not in (429, 503) or attempt == 2:
+                raise
+            header = exc.headers.get("Retry-After") if exc.headers else None
+            if header is not None:
+                if not header.isascii() or not header.isdigit() or len(header)>3:
+                    raise
+                delay = int(header)
+                if delay > 30:
+                    raise
+            else:
+                delay = 5 * (2 ** attempt)
+            sleeper(max(1, delay))
+    raise AssertionError("unreachable")
+
+
+def import_csv(path):
+    """Strict normalized bid/ask CSV, bounded to 32 MiB, contiguous minutes."""
+    with open(path, "rb") as stream:
+        payload = stream.read(MAX_RAW + 1)
+    if len(payload) > MAX_RAW:
+        raise ValueError("CSV too large")
+    reader = csv.reader(io.StringIO(payload.decode("utf-8"), newline=""))
+    if next(reader, None) != ["timestamp", "bid", "ask"]:
+        raise ValueError("expected timestamp,bid,ask")
+    def ticks():
+        for row in reader:
+            if len(row) != 3:
+                raise ValueError("invalid CSV row")
+            yield Quote(datetime.fromisoformat(row[0]), D(row[1]), D(row[2]))
+    samples = tuple(minute_samples(ticks()))
+    if not samples:
+        raise ValueError("empty CSV")
+    return samples, hashlib.sha256(payload).hexdigest()
