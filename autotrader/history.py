@@ -1,0 +1,82 @@
+"""Bounded EURUSD legacy hourly feed decoder and offline comparison input."""
+import csv
+import hashlib
+import io
+import lzma
+import struct
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+from urllib.request import urlopen
+from .paper import Quote
+
+RECORD = struct.Struct(">IIIff")
+MAX_COMPRESSED = 8 * 1024 * 1024
+MAX_RAW = 32 * 1024 * 1024
+
+def decode_hour(blob, hour):
+    if hour.tzinfo is None or hour.utcoffset() != timedelta(0) or any((hour.minute,hour.second,hour.microsecond)):
+        raise ValueError("UTC hour required")
+    if not blob or len(blob) > MAX_COMPRESSED:
+        raise ValueError("invalid compressed size")
+    decoder = lzma.LZMADecompressor(memlimit=64 * 1024 * 1024)
+    raw = decoder.decompress(blob,max_length=MAX_RAW+1)
+    if len(raw)>MAX_RAW or not decoder.eof or decoder.unused_data or not raw or len(raw)%RECORD.size:
+        raise ValueError("invalid decoded size or stream")
+    last = -1
+    for ms, ask, bid, av, bv in RECORD.iter_unpack(raw):
+        if not last <= ms < 3600000:
+            raise ValueError("invalid tick offset/order")
+        last = ms
+        yield Quote(hour+timedelta(milliseconds=ms),D(bid)/100000,D(ask)/100000)
+
+def minute_samples(ticks):
+    """Last observed quote in each UTC minute; no synthetic forward fill."""
+    last = None
+    bucket = None
+    selected = None
+    for tick in ticks:
+        if last is not None and tick.time < last:
+            raise ValueError("out of order ticks")
+        last = tick.time
+        minute = tick.time.replace(second=0,microsecond=0)
+        if bucket is not None and minute != bucket:
+            if minute-bucket != timedelta(minutes=1):
+                raise ValueError("missing minute; use a contiguous session")
+            yield selected
+        bucket, selected = minute, tick
+    if selected is not None:
+        yield selected
+
+def fetch_hour(hour):
+    if hour.tzinfo is None or hour.utcoffset() != timedelta(0) or any((hour.minute,hour.second,hour.microsecond)):
+        raise ValueError("UTC hour required")
+    url = ("https://datafeed.dukascopy.com/datafeed/EURUSD/"
+           f"{hour.year:04d}/{hour.month-1:02d}/{hour.day:02d}/{hour.hour:02d}h_ticks.bi5")
+    with urlopen(url,timeout=20) as response:
+        blob = response.read(MAX_COMPRESSED+1)
+    if not blob or len(blob)>MAX_COMPRESSED:
+        raise ValueError("invalid response size")
+    return url, blob
+
+def acquire(start, hours):
+    if type(hours) is not int or not 1 <= hours <= 24:
+        raise ValueError("hours must be 1 through 24")
+    provenance=[]
+    def ticks():
+        for i in range(hours):
+            hour=start+timedelta(hours=i)
+            url,blob=fetch_hour(hour)
+            provenance.append({"url":url,"sha256":hashlib.sha256(blob).hexdigest(),"bytes":len(blob)})
+            yield from decode_hour(blob,hour)
+    samples=tuple(minute_samples(ticks()))
+    if len(samples)!=hours*60 or samples[0].time.replace(second=0,microsecond=0)!=start:
+        raise ValueError("incomplete requested minute coverage")
+    return samples,provenance
+
+def csv_bytes(quotes):
+    stream=io.StringIO(newline="")
+    writer=csv.writer(stream,lineterminator="\n")
+    writer.writerow(["timestamp","bid","ask"])
+    for q in quotes:
+        writer.writerow([q.time.isoformat(),str(q.bid),str(q.ask)])
+    return stream.getvalue().encode("utf-8")
