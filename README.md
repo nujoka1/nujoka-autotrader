@@ -1,0 +1,2 @@
+# nujoka-autotrader
+TRADE
