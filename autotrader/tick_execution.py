@@ -43,7 +43,7 @@ class Trade:
     gross_points: int
     net_points: int
 
-def replay(ticks,intents,costs=Costs()):
+def _machine(intents,costs):
     """Signals precomputed causally by caller; timestamps are availability times.
     One unit of exposure, one position; no queued signals while invested.
     Entry and triggered exit execute at first eligible subsequent quote.
@@ -67,7 +67,8 @@ def replay(ticks,intents,costs=Costs()):
     trades=[]
     expired=ignored=0
     equity=peak=drawdown=0
-    for tick in ticks:
+    tick=yield
+    while tick is not None:
         if not isinstance(tick,Tick) or last is not None and tick.ms<last.ms:
             raise ValueError("invalid tick sequence")
         last=tick
@@ -113,8 +114,36 @@ def replay(ticks,intents,costs=Costs()):
             marked+=intent.side*(liquidation-entry)-costs.commission_points
         peak=max(peak,marked)
         drawdown=max(drawdown,peak-marked)
+        tick=yield
     remaining=int(order is not None)
     while order is not None:
         order=advance()
         remaining+=int(order is not None)
     return {"trades":tuple(trades),"realized_points":equity,"marked_points":marked if last is not None else 0,"max_marked_drawdown_points":drawdown,"open_position":position is not None,"pending_exit":exit_pending is not None,"pending_entry":pending is not None,"expired_entries":expired,"ignored_signals":ignored,"future_signals":remaining}
+
+def replay_many(ticks,candidates):
+    """Share validated Tick objects across independent simulator states."""
+    machines={k:_machine(intents,costs) for k,(intents,costs) in candidates.items()}
+    if not machines:
+        raise ValueError("empty experiment")
+    try:
+        for m in machines.values():
+            next(m)
+        for tick in ticks:
+            for m in machines.values():
+                m.send(tick)
+        results={}
+        for key,m in machines.items():
+            try:
+                m.send(None)
+            except StopIteration as stop:
+                results[key]=stop.value
+            else:
+                raise RuntimeError("machine did not terminate")
+        return results
+    finally:
+        for m in machines.values():
+            m.close()
+
+def replay(ticks,intents,costs=Costs()):
+    return replay_many(ticks,{"single":(intents,costs)})["single"]

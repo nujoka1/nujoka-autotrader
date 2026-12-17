@@ -6,7 +6,7 @@ from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from .tick_execution import Tick, Intent, Costs, replay
+from .tick_execution import Tick, Intent, Costs, replay_many
 from .warehouse import sha
 from .regime import RegimeClassifier
 
@@ -50,7 +50,7 @@ def candle_rows(path):
                 raise ValueError("invalid candle row")
             yield (millis(datetime.fromisoformat(t)),*map(int,v))
 
-def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs(),regime_filter=False):
+def run_many(warehouse,candles,configs):
     import pyarrow.parquet as pq
     w=json.loads((warehouse/"manifest.json").read_text())
     c=json.loads((candles/"manifest.json").read_text())
@@ -78,11 +78,28 @@ def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Co
             if not start<=row[0]<end:
                 raise ValueError("candle outside interval")
             yield row
-    result=replay(ticks(),signals(bars(),lookback,stop_points,target_points,regime_filter),costs)
+    candidates={}
+    for key,(lookback,stop_points,target_points,costs,regime_filter,direction) in configs.items():
+        if direction not in (-1,0,1):
+            raise ValueError('invalid direction')
+        stream=signals(bars(),lookback,stop_points,target_points,regime_filter)
+        candidates[key]=(restrict(stream,direction),costs)
+    results=replay_many(ticks(),candidates)
     if count!=w["rows"] or sha(tickpath)!=w["parquet_sha256"] or sha(barpath)!=c["outputs"]["15_mid.csv"]:
         raise ValueError("input changed during replay")
-    result["trades"]=[asdict(t) for t in result["trades"]]
-    return {"strategy":"m15_mid_breakout_regime_v1" if regime_filter else "m15_mid_breakout_v1","regime_filter":regime_filter,"lookback":lookback,"stop_points":stop_points,"target_points":target_points,"costs":asdict(costs),"start":w["start"],"end_inclusive":w["end_inclusive"],"ticks":count,"tick_sha256":w["parquet_sha256"],"candle_sha256":c["outputs"]["15_mid.csv"],"calendar_reconciled":False,"research_accepted":False,"capital_accounting":False,"result":result}
+    reports={}
+    for key,result in results.items():
+        lookback,stop_points,target_points,costs,regime_filter,direction=configs[key]
+        result["trades"]=[asdict(t) for t in result["trades"]]
+        reports[key]={"strategy":"m15_mid_breakout_regime_v1" if regime_filter else "m15_mid_breakout_v1","regime_filter":regime_filter,"direction":direction,"lookback":lookback,"stop_points":stop_points,"target_points":target_points,"costs":asdict(costs),"start":w["start"],"end_inclusive":w["end_inclusive"],"ticks":count,"tick_sha256":w["parquet_sha256"],"candle_sha256":c["outputs"]["15_mid.csv"],"calendar_reconciled":False,"research_accepted":False,"capital_accounting":False,"result":result}
+
+    return reports
+
+def restrict(stream,direction):
+    yield from (i for i in stream if not direction or i.side==direction)
+
+def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs(),regime_filter=False):
+    return run_many(warehouse,candles,{"single":(lookback,stop_points,target_points,costs,regime_filter,0)})["single"]
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
