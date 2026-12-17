@@ -1,0 +1,3 @@
+# Archive audit and candle foundation
+
+Read-only audit checks every requested calendar hour and identifies missing, orphaned, invalid and verified partitions. Missing hours are not classified as market closures. Streaming candle aggregation supports bid, ask and midpoint, M1/M5/M15/M30/H1/H4/D1, UTC boundaries, no fabricated gap bars. Tick count is not traded volume. First and last candles may be incomplete and must not be treated as complete without coverage evidence. No Parquet persistence yet. Local direct source probe for 2016-12-01 12 UTC failed with DNS resolution error in the execution environment; does not establish provider availability. Prior archive CI successful (run 50027887154). New tests pending CI. Quant Lab untouched.
