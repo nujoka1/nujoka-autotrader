@@ -1,0 +1,29 @@
+[Unit]
+Description=Nujoka AutoTrader historical processing (offline only)
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory=%h/Projects/nujoka-autotrader
+ExecStart=%h/Projects/nujoka-autotrader/.venv/bin/python -u -m autotrader.history_service --confirm-utc --start 2016-12-01 --end 2026-12-01 --output reports/service-processing-v1
+Restart=on-abnormal
+RestartSec=60
+WatchdogSec=90
+TimeoutStartSec=60
+TimeoutStopSec=3700
+KillMode=control-group
+Nice=10
+CPUQuota=200%
+MemoryHigh=3G
+MemoryMax=4G
+TasksMax=128
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -9,6 +9,7 @@ from datetime import date,datetime,timezone
 from pathlib import Path
 from .process_history import process,lock
 from .qdm_bulk import months
+from .service_watchdog import Watchdog
 
 def heartbeat(path,state,**details):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -78,7 +79,9 @@ def main():
     stop=threading.Event()
     for sig in (signal.SIGTERM,signal.SIGINT):
         signal.signal(sig,lambda *_:stop.set())
+    watchdog=Watchdog(a.output/"service-liveness.json")
     def status(state,**details):
+        watchdog.progress(state)
         heartbeat(a.output/"service-health.json",state,**details)
         print(json.dumps({"state":state,**details}),flush=True)
     def work(emit):
@@ -86,7 +89,8 @@ def main():
                        Path("data/parquet/EURUSD"),Path("data/candles/EURUSD"),a.output,
                        utc_confirmed=True,max_months=1,experiment=a.experiment,emit=emit)
     with lock(a.output/".history-service.lock"):
-        return serve(work,stop,status,poll=a.poll,max_backoff=max(900,a.poll))
+        with watchdog:
+            return serve(work,stop,status,poll=a.poll,max_backoff=max(900,a.poll))
 
 if __name__=="__main__":
     raise SystemExit(main())
