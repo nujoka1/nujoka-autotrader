@@ -9,6 +9,7 @@ import tempfile
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from .processing_lock import lock as processing_lock
 from .qdm_bulk import HEADER, months, validate
 
 def sha(path):
@@ -98,9 +99,7 @@ def main():
         p.error("confirm UTC source metadata before conversion")
     a.dest.mkdir(parents=True,exist_ok=True)
     lock=a.dest/".warehouse.lock"
-    with lock.open("x") as f:
-        f.write(str(os.getpid()))
-    try:
+    with processing_lock(lock):
         for start,stop in months(a.start,a.end):
             key=start.strftime("%Y/%m")
             source=a.raw/key
@@ -108,7 +107,5 @@ def main():
                 print(key,"not_ready",flush=True)
                 continue
             print(key,convert(source,a.dest/key,start,stop,True),flush=True)
-    finally:
-        lock.unlink()
 if __name__=="__main__":
     main()

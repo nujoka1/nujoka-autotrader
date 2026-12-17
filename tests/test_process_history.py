@@ -24,9 +24,9 @@ class ProcessTests(unittest.TestCase):
     def test_lock_conflict(self):
         path=self.roots[1]/".warehouse.lock"
         with lock(path):
-            with self.assertRaises(FileExistsError):
+            with self.assertRaises(BlockingIOError):
                 process(self.start,self.end,*self.roots,utc_confirmed=True)
-            self.assertTrue(path.exists())
+            self.assertTrue(path.with_name(path.name+".flock").exists())
         self.assertFalse(path.exists())
     def test_publish_no_overwrite(self):
         p=self.roots[3]/"test.json"

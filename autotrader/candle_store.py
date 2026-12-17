@@ -7,6 +7,7 @@ import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from .warehouse import sha
+from .processing_lock import lock as processing_lock
 from .qdm_bulk import months
 
 PERIODS=(1,5,15,30,60,240,1440)
@@ -177,16 +178,12 @@ def main():
     a=p.parse_args()
     a.dest.mkdir(parents=True,exist_ok=True)
     lock=a.dest/".candle.lock"
-    with lock.open("x") as f:
-        f.write(str(os.getpid()))
-    try:
+    with processing_lock(lock):
         for start,stop in months(a.start,a.end):
             key=start.strftime("%Y/%m")
             if not (a.source/key/"manifest.json").is_file():
                 print(key,"not_ready",flush=True)
                 continue
             print(key,build(a.source/key,a.dest/key,start,stop),flush=True)
-    finally:
-        lock.unlink()
 if __name__=="__main__":
     main()

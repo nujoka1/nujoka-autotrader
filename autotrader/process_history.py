@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 import tempfile
-from contextlib import ExitStack,contextmanager
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 from time import monotonic
@@ -14,15 +14,7 @@ from .candle_store import build
 from .research_replay import run_many
 from .experiments import configs,summary
 
-@contextmanager
-def lock(path):
-    path.parent.mkdir(parents=True,exist_ok=True)
-    with path.open("x") as f:
-        f.write(str(os.getpid()))
-    try:
-        yield
-    finally:
-        path.unlink()
+from .processing_lock import lock
 
 def publish(path,report):
     path.parent.mkdir(parents=True,exist_ok=True)
