@@ -1,0 +1,428 @@
+{
+  "status": "exploratory fixed-rule screen",
+  "source": "FxPro cTrader EURUSD M15",
+  "window": 20,
+  "units": "integer price points 1e-5",
+  "findings": [
+    {
+      "start": "2026-10-05",
+      "end": "2026-10-10",
+      "bars": 468,
+      "first": "2026-10-05T00:00:00.000Z",
+      "last": "2026-10-09T20:45:00.000Z",
+      "results": [
+        {
+          "strategy": "trend",
+          "cost_points": 0,
+          "round_trips": 31,
+          "gross_points": 586,
+          "net_points": 586,
+          "drawdown_points": 439
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 10,
+          "round_trips": 31,
+          "gross_points": 586,
+          "net_points": 276,
+          "drawdown_points": 579
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 20,
+          "round_trips": 31,
+          "gross_points": 586,
+          "net_points": -34,
+          "drawdown_points": 719
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 30,
+          "round_trips": 31,
+          "gross_points": 586,
+          "net_points": -344,
+          "drawdown_points": 859
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 0,
+          "round_trips": 8,
+          "gross_points": 107,
+          "net_points": 107,
+          "drawdown_points": 537
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 10,
+          "round_trips": 8,
+          "gross_points": 107,
+          "net_points": 27,
+          "drawdown_points": 567
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 20,
+          "round_trips": 8,
+          "gross_points": 107,
+          "net_points": -53,
+          "drawdown_points": 599
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 30,
+          "round_trips": 8,
+          "gross_points": 107,
+          "net_points": -133,
+          "drawdown_points": 634
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 0,
+          "round_trips": 8,
+          "gross_points": -659,
+          "net_points": -659,
+          "drawdown_points": 1166
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 10,
+          "round_trips": 8,
+          "gross_points": -659,
+          "net_points": -739,
+          "drawdown_points": 1226
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 20,
+          "round_trips": 8,
+          "gross_points": -659,
+          "net_points": -819,
+          "drawdown_points": 1286
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 30,
+          "round_trips": 8,
+          "gross_points": -659,
+          "net_points": -899,
+          "drawdown_points": 1346
+        }
+      ]
+    },
+    {
+      "start": "2026-10-19",
+      "end": "2026-10-24",
+      "bars": 468,
+      "first": "2026-10-19T00:00:00.000Z",
+      "last": "2026-10-23T20:45:00.000Z",
+      "results": [
+        {
+          "strategy": "trend",
+          "cost_points": 0,
+          "round_trips": 42,
+          "gross_points": -251,
+          "net_points": -251,
+          "drawdown_points": 705
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 10,
+          "round_trips": 42,
+          "gross_points": -251,
+          "net_points": -671,
+          "drawdown_points": 960
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 20,
+          "round_trips": 42,
+          "gross_points": -251,
+          "net_points": -1091,
+          "drawdown_points": 1305
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 30,
+          "round_trips": 42,
+          "gross_points": -251,
+          "net_points": -1511,
+          "drawdown_points": 1720
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 0,
+          "round_trips": 9,
+          "gross_points": -517,
+          "net_points": -517,
+          "drawdown_points": 765
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 10,
+          "round_trips": 9,
+          "gross_points": -517,
+          "net_points": -607,
+          "drawdown_points": 845
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 20,
+          "round_trips": 9,
+          "gross_points": -517,
+          "net_points": -697,
+          "drawdown_points": 925
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 30,
+          "round_trips": 9,
+          "gross_points": -517,
+          "net_points": -787,
+          "drawdown_points": 1005
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 0,
+          "round_trips": 12,
+          "gross_points": -57,
+          "net_points": -57,
+          "drawdown_points": 562
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 10,
+          "round_trips": 12,
+          "gross_points": -57,
+          "net_points": -177,
+          "drawdown_points": 589
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 20,
+          "round_trips": 12,
+          "gross_points": -57,
+          "net_points": -297,
+          "drawdown_points": 639
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 30,
+          "round_trips": 12,
+          "gross_points": -57,
+          "net_points": -417,
+          "drawdown_points": 689
+        }
+      ]
+    },
+    {
+      "start": "2026-11-02",
+      "end": "2026-11-07",
+      "bars": 472,
+      "first": "2026-11-02T00:00:00.000Z",
+      "last": "2026-11-06T21:45:00.000Z",
+      "results": [
+        {
+          "strategy": "trend",
+          "cost_points": 0,
+          "round_trips": 37,
+          "gross_points": 374,
+          "net_points": 374,
+          "drawdown_points": 662
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 10,
+          "round_trips": 37,
+          "gross_points": 374,
+          "net_points": 4,
+          "drawdown_points": 868
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 20,
+          "round_trips": 37,
+          "gross_points": 374,
+          "net_points": -366,
+          "drawdown_points": 1098
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 30,
+          "round_trips": 37,
+          "gross_points": 374,
+          "net_points": -736,
+          "drawdown_points": 1342
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 0,
+          "round_trips": 7,
+          "gross_points": 300,
+          "net_points": 300,
+          "drawdown_points": 465
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 10,
+          "round_trips": 7,
+          "gross_points": 300,
+          "net_points": 230,
+          "drawdown_points": 475
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 20,
+          "round_trips": 7,
+          "gross_points": 300,
+          "net_points": 160,
+          "drawdown_points": 521
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 30,
+          "round_trips": 7,
+          "gross_points": 300,
+          "net_points": 90,
+          "drawdown_points": 571
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 0,
+          "round_trips": 8,
+          "gross_points": -585,
+          "net_points": -585,
+          "drawdown_points": 722
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 10,
+          "round_trips": 8,
+          "gross_points": -585,
+          "net_points": -665,
+          "drawdown_points": 792
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 20,
+          "round_trips": 8,
+          "gross_points": -585,
+          "net_points": -745,
+          "drawdown_points": 862
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 30,
+          "round_trips": 8,
+          "gross_points": -585,
+          "net_points": -825,
+          "drawdown_points": 932
+        }
+      ]
+    },
+    {
+      "start": "2026-11-30",
+      "end": "2026-12-05",
+      "bars": 472,
+      "first": "2026-11-30T00:00:00.000Z",
+      "last": "2026-12-04T21:45:00.000Z",
+      "results": [
+        {
+          "strategy": "trend",
+          "cost_points": 0,
+          "round_trips": 34,
+          "gross_points": -10,
+          "net_points": -10,
+          "drawdown_points": 692
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 10,
+          "round_trips": 34,
+          "gross_points": -10,
+          "net_points": -350,
+          "drawdown_points": 882
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 20,
+          "round_trips": 34,
+          "gross_points": -10,
+          "net_points": -690,
+          "drawdown_points": 1124
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 30,
+          "round_trips": 34,
+          "gross_points": -10,
+          "net_points": -1030,
+          "drawdown_points": 1384
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 0,
+          "round_trips": 8,
+          "gross_points": -215,
+          "net_points": -215,
+          "drawdown_points": 656
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 10,
+          "round_trips": 8,
+          "gross_points": -215,
+          "net_points": -295,
+          "drawdown_points": 726
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 20,
+          "round_trips": 8,
+          "gross_points": -215,
+          "net_points": -375,
+          "drawdown_points": 796
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 30,
+          "round_trips": 8,
+          "gross_points": -215,
+          "net_points": -455,
+          "drawdown_points": 866
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 0,
+          "round_trips": 12,
+          "gross_points": -185,
+          "net_points": -185,
+          "drawdown_points": 859
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 10,
+          "round_trips": 12,
+          "gross_points": -185,
+          "net_points": -305,
+          "drawdown_points": 919
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 20,
+          "round_trips": 12,
+          "gross_points": -185,
+          "net_points": -425,
+          "drawdown_points": 979
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 30,
+          "round_trips": 12,
+          "gross_points": -185,
+          "net_points": -545,
+          "drawdown_points": 1039
+        }
+      ]
+    }
+  ]
+}

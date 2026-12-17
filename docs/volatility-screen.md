@@ -1,0 +1,3 @@
+# Exploratory volatility screen
+
+Four previously identified weeks, fixed 20-bar mean true range and two ten-bar mean comparison, persistent target exposure, signal at close i, exposure from close i+1 to close i+2, half round-trip cost on each unit position change including final liquidation. Warmup starts at i=21 so the earliest true range has its preceding close. No fitting or independent walk-forward selection; these are exploratory windows. All 48 results included. No stops, actual bid/ask, margin, financing or fills. Drawdown measured at interval boundaries only. Connector integer arithmetic executed; Python implementation and new synthetic tests await CI; exact real-data parity not verified. Raw candles not committed. No changes to Quant Lab or observer.
