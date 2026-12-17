@@ -18,6 +18,7 @@ from autotrader.shadow_runtime import run as shadow
 from autotrader.execution_ledger import Ledger
 from autotrader.experiment_registry import NAME, list_records, sha256
 from autotrader.incremental_scheduler import Scheduler
+from scripts.experiment_review import evaluate
 
 class PipelineIntegration(unittest.TestCase):
     def setUp(self):
@@ -89,6 +90,13 @@ class PipelineIntegration(unittest.TestCase):
         self.assertTrue(all(r["report_sha256"] == sha256(published)
                             and r["dataset"]["ticks"] == 6
                             and not r["research_accepted"] for r in records))
+        review = evaluate(out, "2016-12", "2016-12")
+        self.assertEqual(review["months"], ["2016-12"])
+        self.assertEqual(len(review["candidates"]), 5)
+        self.assertTrue(all(review["candidates"][r["candidate"]]["summary"]["realized_points"]
+                            == r["metrics"]["net_points"] for r in records))
+        self.assertFalse(review["research_accepted"])
+        self.assertEqual((out / "2016-12.json").read_bytes(), published)
 
     def test_tampered_candles_rejected(self):
         with (self.c/"15_mid.csv").open("a") as f:
