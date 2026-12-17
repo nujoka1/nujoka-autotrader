@@ -10,6 +10,7 @@ from .qdm_bulk import months
 from .warehouse import sha
 from .candle_store import PERIODS
 from .process_history import process
+from .experiment_registry import register
 
 def fingerprint(experiment):
     # Bind implementation including strategy and simulator dependencies.
@@ -120,6 +121,8 @@ class Scheduler:
         digest=sha(report)
         if prior and digest!=self.receipts[key]:
             raise ValueError("report changed during audit: "+key)
+        if self.experiment:
+            register(report,key,self.config["fingerprint"],digest,audit=prior)
         self.receipts[key]=digest
         atomic_index(self.index,{"config":self.config,"reports":self.receipts})
         self.verified[key]=(self.signature(first),self.clock())

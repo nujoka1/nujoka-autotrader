@@ -16,6 +16,8 @@ from autotrader.research_replay import run,millis,candle_rows
 from autotrader.tick_execution import Tick
 from autotrader.shadow_runtime import run as shadow
 from autotrader.execution_ledger import Ledger
+from autotrader.experiment_registry import NAME, list_records, sha256
+from autotrader.incremental_scheduler import Scheduler
 
 class PipelineIntegration(unittest.TestCase):
     def setUp(self):
@@ -64,6 +66,30 @@ class PipelineIntegration(unittest.TestCase):
             self.assertEqual(result["closed"],1)
             self.assertGreater(D(result["balance"]),D(10000))
             self.assertTrue(ledger.halted())
+    def test_scheduler_registers_actual_synthetic_replay(self):
+        raw, warehouse, candles, out = (self.root / name for name in
+                                        ("raw-months", "warehouse-months", "candle-months", "reports"))
+        for source, root in ((self.raw, raw), (self.w, warehouse), (self.c, candles)):
+            (root / "2016").mkdir(parents=True)
+            source.rename(root / "2016/12")
+
+        def scheduler():
+            return Scheduler(self.start, date(2017,1,1), raw, warehouse, candles, out,
+                             experiment=True)
+
+        usage = type("Usage", (), {"free": 200*1024**3})()
+        with patch("autotrader.process_history.shutil.disk_usage", return_value=usage):
+            self.assertEqual(scheduler().cycle(lambda _: None), 1)
+            published = (out / "2016-12.json").read_bytes()
+            self.assertEqual(scheduler().cycle(lambda _: None), 0)
+            self.assertEqual((out / "2016-12.json").read_bytes(), published)
+
+        records = list_records(out / NAME)
+        self.assertEqual(len(records), 5)
+        self.assertTrue(all(r["report_sha256"] == sha256(published)
+                            and r["dataset"]["ticks"] == 6
+                            and not r["research_accepted"] for r in records))
+
     def test_tampered_candles_rejected(self):
         with (self.c/"15_mid.csv").open("a") as f:
             f.write("corrupt\n")
