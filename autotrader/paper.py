@@ -63,6 +63,8 @@ def benchmark(quotes, strategy, limits=Limits(), window=20):
     Unexpected gaps are realized at the next observed quote.
     """
     q = tuple(quotes)
+    if any(not isinstance(x, Quote) for x in q):
+        raise TypeError("Quote required")
     obs = signals((Bar(x.time,(x.bid+x.ask)/2) for x in q),strategy,window)
     equity = peak = day_start = limits.initial
     dd = D(0)

@@ -120,7 +120,10 @@ def import_csv(path):
         for row in reader:
             if len(row) != 3:
                 raise ValueError("invalid CSV row")
-            yield Quote(datetime.fromisoformat(row[0]), D(row[1]), D(row[2]))
+            stamp = datetime.fromisoformat(row[0])
+            if stamp.tzinfo is None or stamp.utcoffset() is None:
+                raise ValueError("explicit timezone required")
+            yield Quote(stamp.astimezone(timezone.utc), D(row[1]), D(row[2]))
     samples = tuple(minute_samples(ticks()))
     if not samples:
         raise ValueError("empty CSV")
