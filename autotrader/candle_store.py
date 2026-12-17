@@ -46,6 +46,65 @@ def derive(rows,emit):
         emit(key,old)
     return count,observed
 
+def derive_fast(rows,emit):
+    """Aggregate ticks once at M1, then merge exact OHLC into larger periods.
+
+    Midpoint extrema are computed on each tick, never from bid/ask extrema.
+    Equal timestamps retain source order; missing minutes remain missing.
+    """
+    previous=None
+    minute=None
+    current=None
+    count=0
+    observed=set()
+    higher={}
+    sides=("bid","ask","mid")
+
+    def flush():
+        observed.add(minute)
+        for side,bar in zip(sides,current):
+            emit((1,side),bar)
+            for period in PERIODS[1:]:
+                key=(period,side)
+                bucket=minute//period*period
+                old=higher.get(key)
+                if old is None or old[0]!=bucket:
+                    if old is not None:
+                        emit(key,old)
+                    higher[key]=[bucket,*bar[1:]]
+                else:
+                    old[2]=max(old[2],bar[2])
+                    old[3]=min(old[3],bar[3])
+                    old[4]=bar[4]
+                    old[5]+=bar[5]
+
+    for t,b,a in rows:
+        if t.tzinfo is None or t.utcoffset()!=timedelta(0) or type(b) is not int or type(a) is not int or not 0<b<=a:
+            raise ValueError("invalid UTC tick")
+        if previous is not None and t<previous:
+            raise ValueError("reversed ticks")
+        previous=t
+        delta=t-EPOCH
+        m=delta.days*1440+delta.seconds//60
+        prices=(2*b,2*a,b+a)
+        count+=1
+        if m!=minute:
+            if current is not None:
+                flush()
+            minute=m
+            current=[[m,p,p,p,p,1] for p in prices]
+        else:
+            for bar,p in zip(current,prices):
+                bar[2]=max(bar[2],p)
+                bar[3]=min(bar[3],p)
+                bar[4]=p
+                bar[5]+=1
+    if current is not None:
+        flush()
+    for key,bar in higher.items():
+        emit(key,bar)
+    return count,observed
+
 def coverage(observed,start,stop):
     """Diagnostic only; no inferred holiday or weekend certification."""
     first=(datetime.combine(start,datetime.min.time(),timezone.utc)-EPOCH).days*1440
@@ -97,7 +156,7 @@ def build(source,dest,start,stop):
             def rows():
                 for batch in pq.ParquetFile(p).iter_batches(batch_size=65536,columns=["timestamp","bid_points","ask_points"]):
                     yield from zip(*(batch.column(i).to_pylist() for i in range(3)))
-            n,observed=derive(rows(),emit)
+            n,observed=derive_fast(rows(),emit)
         if not n or n!=m["rows"] or any(v!=n for v in totals.values()) or sha(p)!=m["parquet_sha256"]:
             raise ValueError("candle count reconciliation failed")
         report=coverage(observed,start,stop)
