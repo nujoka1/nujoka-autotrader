@@ -1,11 +1,7 @@
 # Nujoka AutoTrader
 
-Independent Ubuntu-first automated trading project. Separate from Trading--nujoka / Quant Lab. Current scope: offline simulation and research; no live execution or profitability claims.
+Independent Ubuntu-first project, separate from Trading--nujoka / Quant Lab. Offline simulation and read-only broker diagnostics only; no live order execution or profitability claims.
 
-## Quick start
+## Start
 
-Python 3.11 or newer; no third-party runtime dependencies for the initial core.
-
-Run `python3 -m unittest discover -s tests -v` from the repository root.
-
-See [engineering scope](docs/scope.md). Broker integration and strategy validation are pending. Do not fund an account on the basis of these tests.
+Python 3.11+. Run `bash scripts/setup.sh` for isolated offline setup and tests. See [Ubuntu handover](docs/ubuntu-handover.md) and [read-only broker probe](docs/ctrader-probe.md). Broker authorization and genuine historical evaluation remain pending. Do not fund an account based on software tests.
