@@ -1,0 +1,3 @@
+# Local reproducible screen
+
+Run python -m autotrader.screen_cli input.json --start-ms START --end-ms END --output new-report.json. Input is an authorized local cTrader trendbar JSON response for this FxPro EURUSD symbol ID 1 and M15 period. Input bytes are hashed, bounds and internal continuity validated, and all twelve strategy/cost combinations reported. No claim of complete calendar coverage or actual execution. Keep raw broker data local unless redistribution permission established. Golden fixture is synthetic and manually computed: 50 increasing candles, 27 intervals at 10 points, one round trip, 260 net points at 10 points cost. Actual historical Python parity remains pending until real dataset is available locally. No changes to Quant Lab.
