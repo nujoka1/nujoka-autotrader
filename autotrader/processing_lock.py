@@ -20,6 +20,6 @@ def lock(path):
         # must be upgraded together before using this protocol.
         if os.path.lexists(path):
             raise FileExistsError("legacy lock requires operator inspection: "+str(path))
-        yield
+        yield fd
     finally:
         os.close(fd)

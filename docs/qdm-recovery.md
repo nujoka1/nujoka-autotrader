@@ -1,0 +1,7 @@
+# AT-018K acquisition recovery and progress
+
+Reported December 17 acquisition stopped in June 2018 export, after 18 structural partitions. Empty staging preserved manually; acquisition restarted and published June–August 2018 (21/120). Shutdown cause unknown.
+
+New code preserves abandoned staging under unique interrupted directories and reexports the affected month. If interruption occurred between final CSV rename and manifest rename, validates the full CSV against pending manifest before completing publication. Other orphan states fail closed. Existing manifests and data are not overwritten. Logs phase start/finish and 30-second elapsed progress without printing vendor logs, which can contain credentials or license information.
+
+Kernel lock held by parent and inherited by direct QDM child. Limitation: detached vendor descendants may close inherited fd; do not assume recovery safe if independent QDM processes remain. Legacy marker preserved, requires inspection. All QDM writers must be stopped before upgrading; never run new and old versions concurrently. Existing running acquisition remains untouched; do not pull or restart it merely to apply this change. No QDM auto-start service, retry policy, power-loss fsync guarantee or sustained recovery validation yet. Four synthetic recovery tests pending CI. Previous systemd/watchdog standard CI passed; hosted warehouse CI still failed.

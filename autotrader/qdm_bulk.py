@@ -7,6 +7,9 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
+from time import monotonic
+from .processing_lock import lock as acquisition_lock
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -58,23 +61,83 @@ def validate(path,start,stop):
         raise ValueError("empty dataset")
     return dict(sha256=digest.hexdigest(),bytes=path.stat().st_size,ticks=count,first=first.isoformat(),last=previous.isoformat(),same_timestamp_rows=duplicates,max_gap_ms=max_gap_ms,observed_dates=sorted(days),timezone="unconfirmed",calendar_reconciled=False)
 
+class QdmFailure(RuntimeError):
+    pass
+
 def invoke(qdm,args,log):
+    phase=args[1]
+    start=monotonic()
+    print("QDM",phase,"started",flush=True)
     with log.open("ab") as f:
-        result=subprocess.run([str(qdm),*args],cwd=qdm.parent,stdout=f,stderr=subprocess.STDOUT,check=False)
-    if result.returncode:
-        raise RuntimeError("QDM failed; inspect "+str(log))
+        # Inherit the acquisition lock through the direct QDM child so a
+        # killed parent cannot release it while that child is still active.
+        inherited=tuple(_ACTIVE_LOCK_FDS)
+        with subprocess.Popen([str(qdm),*args],cwd=qdm.parent,stdout=f,stderr=subprocess.STDOUT,pass_fds=inherited) as child:
+            while True:
+                try:
+                    rc=child.wait(timeout=30)
+                    break
+                except subprocess.TimeoutExpired:
+                    print("QDM",phase,"running",round(monotonic()-start),"seconds",flush=True)
+                except BaseException:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
+                    raise
+    if rc:
+        raise QdmFailure("QDM failed (exit "+str(rc)+"); inspect "+str(log))
+    print("QDM",phase,"finished",round(monotonic()-start),"seconds",flush=True)
+
+_ACTIVE_LOCK_FDS=[]
+
+def quarantine_staging(folder):
+    stage=folder/"staging"
+    if not os.path.lexists(stage):
+        return None
+    if stage.is_symlink() or not stage.is_dir():
+        raise ValueError("unexpected staging type")
+    archive=Path(tempfile.mkdtemp(prefix="interrupted-",dir=folder))
+    stage.rename(archive/"staging")
+    print("Preserved interrupted export:",archive,flush=True)
+    return archive
+
+def recover_publication(folder,start,stop):
+    final=folder/"ticks.csv"
+    manifest=folder/"manifest.json"
+    tmp=folder/"manifest.json.part"
+    if not final.exists() or manifest.exists() or not tmp.is_file():
+        return False
+    m=json.loads(tmp.read_text())
+    if m["start"]!=str(start) or m["end_inclusive"]!=str(stop) or validate(final,start,stop)!=m["validation"]:
+        raise ValueError("interrupted publication mismatch")
+    os.replace(tmp,manifest)
+    return True
 
 def acquire(qdm,root,start,stop,reserve_gib=100):
     folder=root/start.strftime("%Y/%m")
     folder.mkdir(parents=True,exist_ok=True)
     final=folder/"ticks.csv"
     manifest=folder/"manifest.json"
+    recover_publication(folder,start,stop)
     if final.exists() or manifest.exists():
-        if not final.exists() or not manifest.exists() or validate(final,start,stop)!=json.loads(manifest.read_text())["validation"]:
+        if not final.exists() or not manifest.exists():
+            raise ValueError("incomplete partition: "+str(folder))
+        m=json.loads(manifest.read_text())
+        if m["start"]!=str(start) or m["end_inclusive"]!=str(stop) or validate(final,start,stop)!=m["validation"]:
             raise ValueError("incomplete or changed partition: "+str(folder))
         return "reused"
     if shutil.disk_usage(root).free<reserve_gib*1024**3:
         raise RuntimeError("disk reserve reached")
+    quarantine_staging(folder)
+    tmp=folder/"manifest.json.part"
+    if os.path.lexists(tmp):
+        if tmp.is_symlink() or not tmp.is_file():
+            raise ValueError("unexpected temporary manifest")
+        archive=Path(tempfile.mkdtemp(prefix="interrupted-",dir=folder))
+        tmp.rename(archive/"manifest.json.part")
     stage=folder/"staging"
     stage.mkdir(exist_ok=False)
     args=["symbols=EURUSD","datefrom="+start.strftime("%Y.%m.%d"),"dateto="+stop.strftime("%Y.%m.%d")]
@@ -91,7 +154,8 @@ def acquire(qdm,root,start,stop,reserve_gib=100):
     tmp.write_text(json.dumps(dict(start=str(start),end_inclusive=str(stop),validation=info),indent=2)+"\n")
     os.replace(candidates[0],final)
     os.replace(tmp,manifest)
-    stage.rmdir()
+    if not any(stage.iterdir()):
+        stage.rmdir()
     return "structural_only"
 
 def main():
@@ -109,13 +173,14 @@ def main():
     root=a.root.resolve()
     root.mkdir(parents=True,exist_ok=True)
     lock=root/".qdm-bulk.lock"
-    with lock.open("x") as f:
-        f.write(str(os.getpid()))
-    try:
-        for start,stop in months(a.start,a.end):
-            print(start,acquire(qdm,root,start,stop),flush=True)
-    finally:
-        lock.unlink()
+    with acquisition_lock(lock) as fd:
+        _ACTIVE_LOCK_FDS.append(fd)
+        try:
+            for start,stop in months(a.start,a.end):
+                print(start,"acquisition_started",flush=True)
+                print(start,acquire(qdm,root,start,stop),flush=True)
+        finally:
+            _ACTIVE_LOCK_FDS.remove(fd)
 
 if __name__=="__main__":
     main()
