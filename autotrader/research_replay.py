@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from .tick_execution import Tick, Intent, Costs, replay
 from .warehouse import sha
+from .regime import RegimeClassifier
 
 EPOCH=datetime(1970,1,1,tzinfo=timezone.utc)
 
@@ -16,10 +17,11 @@ def millis(t):
         raise ValueError("UTC required")
     return (t-EPOCH)//timedelta(milliseconds=1)
 
-def signals(rows,lookback=20,stop_points=100,target_points=200):
+def signals(rows,lookback=20,stop_points=100,target_points=200,regime_filter=False):
     if type(lookback) is not int or not 2<=lookback<=500:
         raise ValueError("invalid lookback")
     history=deque(maxlen=lookback)
+    classifier=RegimeClassifier() if regime_filter else None
     previous=None
     period=15*60*1000
     for stamp,o,h,l,c,n in rows:
@@ -31,9 +33,10 @@ def signals(rows,lookback=20,stop_points=100,target_points=200):
             if stamp!=previous+period:
                 history.clear()
         previous=stamp
+        regime=classifier.update(stamp,o,h,l,c,n) if classifier else None
         if len(history)==lookback:
             side=1 if c>max(x[0] for x in history) else -1 if c<min(x[1] for x in history) else 0
-            if side:
+            if side and (classifier is None or regime==('bull' if side==1 else 'bear')):
                 yield Intent(stamp+period,side,stop_points,target_points)
         history.append((h,l))
 
@@ -47,7 +50,7 @@ def candle_rows(path):
                 raise ValueError("invalid candle row")
             yield (millis(datetime.fromisoformat(t)),*map(int,v))
 
-def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs()):
+def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs(),regime_filter=False):
     import pyarrow.parquet as pq
     w=json.loads((warehouse/"manifest.json").read_text())
     c=json.loads((candles/"manifest.json").read_text())
@@ -75,19 +78,20 @@ def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Co
             if not start<=row[0]<end:
                 raise ValueError("candle outside interval")
             yield row
-    result=replay(ticks(),signals(bars(),lookback,stop_points,target_points),costs)
+    result=replay(ticks(),signals(bars(),lookback,stop_points,target_points,regime_filter),costs)
     if count!=w["rows"] or sha(tickpath)!=w["parquet_sha256"] or sha(barpath)!=c["outputs"]["15_mid.csv"]:
         raise ValueError("input changed during replay")
     result["trades"]=[asdict(t) for t in result["trades"]]
-    return {"strategy":"m15_mid_breakout_v1","lookback":lookback,"stop_points":stop_points,"target_points":target_points,"costs":asdict(costs),"start":w["start"],"end_inclusive":w["end_inclusive"],"ticks":count,"tick_sha256":w["parquet_sha256"],"candle_sha256":c["outputs"]["15_mid.csv"],"calendar_reconciled":False,"research_accepted":False,"capital_accounting":False,"result":result}
+    return {"strategy":"m15_mid_breakout_regime_v1" if regime_filter else "m15_mid_breakout_v1","regime_filter":regime_filter,"lookback":lookback,"stop_points":stop_points,"target_points":target_points,"costs":asdict(costs),"start":w["start"],"end_inclusive":w["end_inclusive"],"ticks":count,"tick_sha256":w["parquet_sha256"],"candle_sha256":c["outputs"]["15_mid.csv"],"calendar_reconciled":False,"research_accepted":False,"capital_accounting":False,"result":result}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--month",required=True)
     p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--regime-filter",action="store_true")
     a=p.parse_args()
     month=datetime.strptime(a.month,"%Y-%m").strftime("%Y/%m")
-    result=run(Path("data/parquet/EURUSD")/month,Path("data/candles/EURUSD")/month)
+    result=run(Path("data/parquet/EURUSD")/month,Path("data/candles/EURUSD")/month,regime_filter=a.regime_filter)
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as f:
         json.dump(result,f,indent=2)
