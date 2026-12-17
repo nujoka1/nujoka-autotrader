@@ -1,0 +1,7 @@
+# AT-018E bounded historical processing coordinator
+
+Reads only published source manifests and calls existing validating warehouse/candle stages. Single process, default one newly reported month per invocation; existing matching reports checked and skipped; incomplete source skipped; errors fail closed. Uses existing warehouse/candle lock paths and a report lock. 100 GiB free-space preflight on output filesystems. Exclusive publication of report, no overwrite. Optional registered experiments limited to development period ending before January 2025. Separate output roots required for processing-only vs experiment reports. No polling daemon, multiprocessing, calendar certification, or capital-accounting claim. Stale lock after hard crash requires manual inspection; do not remove while owner active. Report evidence binds data fingerprints and protocol label, not executable source hash or report content signature. Existing reports are reused only on matching evidence; not re-executed. No changes to acquisition. Before scaling, validate fast candle exact parity and shared replay parity on December 2016 against existing reports. Hosted warehouse CI still failing; local PyArrow integration previously successful.
+
+Example after parity acceptance:
+python -m autotrader.process_history --confirm-utc --start 2016-12-01 --end 2017-04-01 --max-months 3 --output reports/processing-v1
+Add --experiment and a separate output directory for research. Do not run standalone warehouse or candle conversion concurrently with coordinator.
