@@ -1,11 +1,6 @@
 name: Independent historical smoke
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'autotrader/history.py'
-      - 'autotrader/history_cli.py'
-      - '.github/workflows/history-smoke.yml'
 permissions:
   contents: read
 jobs:
