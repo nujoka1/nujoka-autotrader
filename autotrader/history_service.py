@@ -10,6 +10,7 @@ from pathlib import Path
 from .process_history import process,lock
 from .qdm_bulk import months
 from .service_watchdog import Watchdog
+from .incremental_scheduler import Scheduler
 
 def heartbeat(path,state,**details):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -84,13 +85,12 @@ def main():
         watchdog.progress(state)
         heartbeat(a.output/"service-health.json",state,**details)
         print(json.dumps({"state":state,**details}),flush=True)
-    def work(emit):
-        return process(a.start,a.end,Path("data/raw/dukascopy/EURUSD"),
-                       Path("data/parquet/EURUSD"),Path("data/candles/EURUSD"),a.output,
-                       utc_confirmed=True,max_months=1,experiment=a.experiment,emit=emit)
     with lock(a.output/".history-service.lock"):
+        scheduler=Scheduler(a.start,a.end,Path("data/raw/dukascopy/EURUSD"),
+                            Path("data/parquet/EURUSD"),Path("data/candles/EURUSD"),
+                            a.output,experiment=a.experiment)
         with watchdog:
-            return serve(work,stop,status,poll=a.poll,max_backoff=max(900,a.poll))
+            return serve(scheduler.cycle,stop,status,poll=a.poll,max_backoff=max(900,a.poll))
 
 if __name__=="__main__":
     raise SystemExit(main())
