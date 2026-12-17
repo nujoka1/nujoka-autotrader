@@ -1,0 +1,247 @@
+{
+  "source": "connected FxPro cTrader demo data profile",
+  "symbol": "EURUSD",
+  "period": "M15",
+  "window": 20,
+  "reversion_threshold": "0.01",
+  "execution": "signal close i, enter close i+1, exit close i+2; unit exposure; cost points 1e-5; no sizing",
+  "calculation": "executed independent integer arithmetic in connector session; Python implementation pending CI parity check; raw data not retained",
+  "findings": [
+    {
+      "name": "development",
+      "start": "2026-11-16T00:00:00Z",
+      "end": "2026-11-21T00:00:00Z",
+      "rows": 472,
+      "first": "2026-11-16T00:00:00.000Z",
+      "last": "2026-11-20T21:45:00.000Z",
+      "results": [
+        {
+          "strategy": "trend",
+          "cost_points": 0,
+          "trades": 449,
+          "gross_points": -196,
+          "net_points": -196,
+          "wins": 213,
+          "drawdown_points": 610
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 10,
+          "trades": 449,
+          "gross_points": -196,
+          "net_points": -4686,
+          "wins": 161,
+          "drawdown_points": 4686
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 20,
+          "trades": 449,
+          "gross_points": -196,
+          "net_points": -9176,
+          "wins": 112,
+          "drawdown_points": 9176
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 30,
+          "trades": 449,
+          "gross_points": -196,
+          "net_points": -13666,
+          "wins": 78,
+          "drawdown_points": 13666
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 0,
+          "trades": 107,
+          "gross_points": -389,
+          "net_points": -389,
+          "wins": 46,
+          "drawdown_points": 456
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 10,
+          "trades": 107,
+          "gross_points": -389,
+          "net_points": -1459,
+          "wins": 34,
+          "drawdown_points": 1459
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 20,
+          "trades": 107,
+          "gross_points": -389,
+          "net_points": -2529,
+          "wins": 27,
+          "drawdown_points": 2529
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 30,
+          "trades": 107,
+          "gross_points": -389,
+          "net_points": -3599,
+          "wins": 18,
+          "drawdown_points": 3599
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 0,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 10,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 20,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 30,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        }
+      ]
+    },
+    {
+      "name": "holdout",
+      "start": "2026-12-07T00:00:00Z",
+      "end": "2026-12-12T00:00:00Z",
+      "rows": 472,
+      "first": "2026-12-07T00:00:00.000Z",
+      "last": "2026-12-11T21:45:00.000Z",
+      "results": [
+        {
+          "strategy": "trend",
+          "cost_points": 0,
+          "trades": 450,
+          "gross_points": 834,
+          "net_points": 834,
+          "wins": 205,
+          "drawdown_points": 1302
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 10,
+          "trades": 450,
+          "gross_points": 834,
+          "net_points": -3666,
+          "wins": 166,
+          "drawdown_points": 4252
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 20,
+          "trades": 450,
+          "gross_points": 834,
+          "net_points": -8166,
+          "wins": 128,
+          "drawdown_points": 8215
+        },
+        {
+          "strategy": "trend",
+          "cost_points": 30,
+          "trades": 450,
+          "gross_points": 834,
+          "net_points": -12666,
+          "wins": 98,
+          "drawdown_points": 12666
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 0,
+          "trades": 96,
+          "gross_points": 829,
+          "net_points": 829,
+          "wins": 49,
+          "drawdown_points": 481
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 10,
+          "trades": 96,
+          "gross_points": 829,
+          "net_points": -131,
+          "wins": 41,
+          "drawdown_points": 745
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 20,
+          "trades": 96,
+          "gross_points": 829,
+          "net_points": -1091,
+          "wins": 33,
+          "drawdown_points": 1335
+        },
+        {
+          "strategy": "breakout",
+          "cost_points": 30,
+          "trades": 96,
+          "gross_points": 829,
+          "net_points": -2051,
+          "wins": 28,
+          "drawdown_points": 2074
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 0,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 10,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 20,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        },
+        {
+          "strategy": "reversion",
+          "cost_points": 30,
+          "trades": 0,
+          "gross_points": 0,
+          "net_points": 0,
+          "wins": 0,
+          "drawdown_points": 0
+        }
+      ]
+    }
+  ]
+}
