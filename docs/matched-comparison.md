@@ -1,0 +1,3 @@
+# Matched comparison
+
+Reacquired all four previously screened M15 windows. Compared V1 and V2 with identical first eligible signal index 21 and delayed close-to-close exposure. V1 independent round trips versus V2 persistent exposure are deliberately different turnover policies. One pip assumed round-trip cost; no actual execution. Recomputed V2 gross and turnover agreed with previously committed report for all 12 strategy/window combinations. This verifies aggregate repeatability, not raw data identity or Python parity. All windows included, no selection or fitting. Not a new holdout. No changes to Quant Lab or observer.

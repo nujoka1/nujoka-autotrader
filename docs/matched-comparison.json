@@ -1,0 +1,187 @@
+{
+  "cost_points": 10,
+  "first_signal_index": 21,
+  "method": "reacquired data; matched evaluation windows; V2 prior aggregate parity confirmed; no Python execution parity",
+  "results": [
+    {
+      "start": "2026-10-05",
+      "bars": 468,
+      "rows": [
+        {
+          "strategy": "trend",
+          "v1": {
+            "trades": 445,
+            "gross_points": -319,
+            "net_points": -4769
+          },
+          "v2": {
+            "trades": 31,
+            "gross_points": 586,
+            "net_points": 276
+          }
+        },
+        {
+          "strategy": "breakout",
+          "v1": {
+            "trades": 93,
+            "gross_points": -120,
+            "net_points": -1050
+          },
+          "v2": {
+            "trades": 8,
+            "gross_points": 107,
+            "net_points": 27
+          }
+        },
+        {
+          "strategy": "reversion",
+          "v1": {
+            "trades": 0,
+            "gross_points": 0,
+            "net_points": 0
+          },
+          "v2": {
+            "trades": 8,
+            "gross_points": -659,
+            "net_points": -739
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-10-19",
+      "bars": 468,
+      "rows": [
+        {
+          "strategy": "trend",
+          "v1": {
+            "trades": 444,
+            "gross_points": -1315,
+            "net_points": -5755
+          },
+          "v2": {
+            "trades": 42,
+            "gross_points": -251,
+            "net_points": -671
+          }
+        },
+        {
+          "strategy": "breakout",
+          "v1": {
+            "trades": 85,
+            "gross_points": 24,
+            "net_points": -826
+          },
+          "v2": {
+            "trades": 9,
+            "gross_points": -517,
+            "net_points": -607
+          }
+        },
+        {
+          "strategy": "reversion",
+          "v1": {
+            "trades": 0,
+            "gross_points": 0,
+            "net_points": 0
+          },
+          "v2": {
+            "trades": 12,
+            "gross_points": -57,
+            "net_points": -177
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-11-02",
+      "bars": 472,
+      "rows": [
+        {
+          "strategy": "trend",
+          "v1": {
+            "trades": 449,
+            "gross_points": 1260,
+            "net_points": -3230
+          },
+          "v2": {
+            "trades": 37,
+            "gross_points": 374,
+            "net_points": 4
+          }
+        },
+        {
+          "strategy": "breakout",
+          "v1": {
+            "trades": 117,
+            "gross_points": 463,
+            "net_points": -707
+          },
+          "v2": {
+            "trades": 7,
+            "gross_points": 300,
+            "net_points": 230
+          }
+        },
+        {
+          "strategy": "reversion",
+          "v1": {
+            "trades": 0,
+            "gross_points": 0,
+            "net_points": 0
+          },
+          "v2": {
+            "trades": 8,
+            "gross_points": -585,
+            "net_points": -665
+          }
+        }
+      ]
+    },
+    {
+      "start": "2026-11-30",
+      "bars": 472,
+      "rows": [
+        {
+          "strategy": "trend",
+          "v1": {
+            "trades": 449,
+            "gross_points": -1477,
+            "net_points": -5967
+          },
+          "v2": {
+            "trades": 34,
+            "gross_points": -10,
+            "net_points": -350
+          }
+        },
+        {
+          "strategy": "breakout",
+          "v1": {
+            "trades": 77,
+            "gross_points": 176,
+            "net_points": -594
+          },
+          "v2": {
+            "trades": 8,
+            "gross_points": -215,
+            "net_points": -295
+          }
+        },
+        {
+          "strategy": "reversion",
+          "v1": {
+            "trades": 0,
+            "gross_points": 0,
+            "net_points": 0
+          },
+          "v2": {
+            "trades": 12,
+            "gross_points": -185,
+            "net_points": -305
+          }
+        }
+      ]
+    }
+  ]
+}
