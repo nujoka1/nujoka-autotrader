@@ -1,0 +1,25 @@
+name: Warehouse integration
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --only-binary=:all: -r requirements-warehouse.txt
+      - run: python -c "import pyarrow; print(pyarrow.__version__)"
+      - run: python -m unittest discover -s tests -v
+      - run: python -m unittest discover -s tests -p test_pipeline_integration.py -v
+        env:
+          REQUIRE_WAREHOUSE: '1'
