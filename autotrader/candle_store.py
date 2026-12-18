@@ -126,6 +126,8 @@ def coverage(observed,start,stop):
     return {"calendar_minutes":last-first,"observed_minutes":len(observed),"unobserved_minutes":last-first-len(observed),"unclassified_gaps_epoch_minutes":gaps,"calendar_reconciled":False}
 
 def build(source,dest,start,stop):
+    if not date(2016,12,1)<=start<=stop<date(2025,1,1):
+        raise ValueError("outside development period")
     import pyarrow.parquet as pq
     m=json.loads((source/"manifest.json").read_text())
     p=source/"ticks.parquet"
@@ -174,8 +176,11 @@ def main():
     p.add_argument("--source",type=Path,default=Path("data/parquet/EURUSD"))
     p.add_argument("--dest",type=Path,default=Path("data/candles/EURUSD"))
     p.add_argument("--start",type=date.fromisoformat,default=date(2016,12,1))
-    p.add_argument("--end",type=date.fromisoformat,default=date(2026,12,1))
+    p.add_argument("--end",type=date.fromisoformat,default=date(2025,1,1))
     a=p.parse_args()
+    if not date(2016,12,1)<=a.start<a.end<=date(2025,1,1):
+        p.error("outside development period")
+    list(months(a.start,a.end))
     a.dest.mkdir(parents=True,exist_ok=True)
     lock=a.dest/".candle.lock"
     with processing_lock(lock):
