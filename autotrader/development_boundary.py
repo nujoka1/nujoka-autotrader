@@ -1,0 +1,100 @@
+"""Application-level date admission for historical research.
+
+This is not an OS access-control boundary. A mislabelled or copied partition
+must still be excluded by independent storage permissions and provenance.
+"""
+import calendar
+import os
+import re
+from datetime import date
+from pathlib import Path
+
+START = date(2016, 12, 1)
+END = date(2025, 1, 1)  # exclusive
+
+
+def development_range(start, end):
+    """Check the complete half-open month range before filesystem access."""
+    if (type(start) is not date or type(end) is not date
+            or start.day != 1 or end.day != 1
+            or not START <= start < end <= END):
+        raise ValueError("outside development period or invalid month range")
+    return start, end
+
+
+def development_month(first, last=None):
+    """Validate an individual full calendar month, with inclusive last day."""
+    if type(first) is not date or first.day != 1 or not START <= first < END:
+        raise ValueError("outside development period or invalid month")
+    expected_last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    if last is not None and (type(last) is not date or last != expected_last):
+        raise ValueError("inconsistent development month end")
+    return first, expected_last
+
+
+def parse_month(value):
+    if type(value) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}", value):
+        raise ValueError("invalid development month")
+    return development_month(date.fromisoformat(value + "-01"))[0]
+
+
+def path_month(path):
+    """Inspect a partition's lexical YYYY/MM suffix without opening it."""
+    if not isinstance(path, Path) or ".." in path.parts:
+        raise ValueError("invalid partition path")
+    # Refuse nested date-labelled paths as well; a partition is a leaf.
+    for i in range(len(path.parts) - 2):
+        year, month = path.parts[i:i+2]
+        if re.fullmatch(r"[0-9]{4}", year) and re.fullmatch(r"[0-9]{1,2}", month):
+            raise ValueError("nested or ambiguous partition path")
+    if len(path.parts) >= 2 and re.fullmatch(r"[0-9]{4}", path.parent.name):
+        return parse_month(path.parent.name + "-" + path.name)
+    return None
+
+
+def _not_alias(path):
+    # Resolve symlinks but do not open/read any file contents.
+    if path.resolve(strict=False) != Path(os.path.abspath(path)):
+        raise ValueError("partition alias or symlink is not permitted")
+
+
+def guard_paths(path, first, filenames):
+    """Validate date binding and prohibit symlink aliases before opening files."""
+    development_month(first)
+    named = path_month(path)
+    if named is not None and named != first:
+        raise ValueError("partition path does not match development month")
+    _check_aliases(path, filenames)
+
+
+def _check_aliases(path, filenames):
+    _not_alias(path)
+    for name in filenames:
+        _not_alias(path / name)
+
+
+def guard_legacy_unnamed(path, filenames):
+    """Transitional old single-fixture API; does not establish date provenance."""
+    if path_month(path) is not None:
+        raise ValueError("legacy unnamed partition required")
+    _check_aliases(path, filenames)
+
+
+def infer_month(warehouse, candles, first=None):
+    """For direct multi-candidate replay, require a month or matching YYYY/MM."""
+    w, c = path_month(warehouse), path_month(candles)
+    if first is None:
+        if w is None or c is None or w != c:
+            raise ValueError("explicit development month or matching partition paths required")
+        first = w
+    development_month(first)
+    if any(m is not None and m != first for m in (w, c)):
+        raise ValueError("partition path does not match development month")
+    return first
+
+
+def check_manifest_month(manifest, first):
+    first, last = development_month(first)
+    if (not isinstance(manifest, dict) or manifest.get("start") != first.isoformat()
+            or manifest.get("end_inclusive") != last.isoformat()):
+        raise ValueError("manifest does not match development month")

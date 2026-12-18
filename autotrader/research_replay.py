@@ -4,11 +4,15 @@ import csv
 import json
 from collections import deque
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from .tick_execution import Tick, Intent, Costs, replay_many
 from .warehouse import sha
 from .regime import RegimeClassifier
+from .development_boundary import (
+    check_manifest_month, development_month, guard_paths, guard_legacy_unnamed,
+    infer_month, parse_month, path_month,
+)
 
 EPOCH=datetime(1970,1,1,tzinfo=timezone.utc)
 
@@ -50,10 +54,15 @@ def candle_rows(path):
                 raise ValueError("invalid candle row")
             yield (millis(datetime.fromisoformat(t)),*map(int,v))
 
-def run_many(warehouse,candles,configs):
-    import pyarrow.parquet as pq
+def run_many(warehouse,candles,configs,*,first=None):
+    first=infer_month(warehouse,candles,first)
+    guard_paths(warehouse,first,("manifest.json","ticks.parquet"))
+    guard_paths(candles,first,("manifest.json","15_mid.csv"))
     w=json.loads((warehouse/"manifest.json").read_text())
+    check_manifest_month(w,first)
     c=json.loads((candles/"manifest.json").read_text())
+    check_manifest_month(c,first)
+    import pyarrow.parquet as pq
     tickpath=warehouse/"ticks.parquet"
     barpath=candles/"15_mid.csv"
     if w["timezone"]!="UTC" or w["price_scale"]!=100000 or c["price_scale"]!=200000 or w["start"]!=c["start"] or w["end_inclusive"]!=c["end_inclusive"] or w["rows"]!=c["ticks"] or w["parquet_sha256"]!=c["source_sha256"] or sha(tickpath)!=w["parquet_sha256"] or sha(barpath)!=c["outputs"]["15_mid.csv"]:
@@ -98,8 +107,19 @@ def run_many(warehouse,candles,configs):
 def restrict(stream,direction):
     yield from (i for i in stream if not direction or i.side==direction)
 
-def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs(),regime_filter=False):
-    return run_many(warehouse,candles,{"single":(lookback,stop_points,target_points,costs,regime_filter,0)})["single"]
+def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs(),regime_filter=False,*,first=None):
+    # Preserve the historical API for existing unnamed synthetic fixtures.
+    # This branch cannot establish the dates of arbitrary unnamed paths before
+    # reading the warehouse manifest. No production CLI uses it; do not treat
+    # it as a sealed holdout boundary. New callers must provide first.
+    wmonth,cmonth=path_month(warehouse),path_month(candles)
+    if first is None and wmonth is None and cmonth is None:
+        guard_legacy_unnamed(warehouse,("manifest.json","ticks.parquet"))
+        guard_legacy_unnamed(candles,("manifest.json","15_mid.csv"))
+        manifest=json.loads((warehouse/"manifest.json").read_text())
+        first=development_month(date.fromisoformat(manifest["start"]))[0]
+        check_manifest_month(manifest,first)
+    return run_many(warehouse,candles,{"single":(lookback,stop_points,target_points,costs,regime_filter,0)},first=first)["single"]
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -107,8 +127,12 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--regime-filter",action="store_true")
     a=p.parse_args()
-    month=datetime.strptime(a.month,"%Y-%m").strftime("%Y/%m")
-    result=run(Path("data/parquet/EURUSD")/month,Path("data/candles/EURUSD")/month,regime_filter=a.regime_filter)
+    try:
+        first=parse_month(a.month)
+    except ValueError as exc:
+        p.error(str(exc))
+    month=first.strftime("%Y/%m")
+    result=run(Path("data/parquet/EURUSD")/month,Path("data/candles/EURUSD")/month,regime_filter=a.regime_filter,first=first)
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as f:
         json.dump(result,f,indent=2)
@@ -116,3 +140,4 @@ def main():
     print(json.dumps({k:v for k,v in result["result"].items() if k!="trades"},indent=2))
 if __name__=="__main__":
     main()
+
