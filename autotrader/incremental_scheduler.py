@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import tempfile
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from time import monotonic
 from .qdm_bulk import months
@@ -37,6 +37,8 @@ class Scheduler:
                  audit_seconds=86400,clock=monotonic,worker=process):
         if not 60<=audit_seconds<=604800:
             raise ValueError("invalid audit interval")
+        if not date(2016,12,1)<=start<end<=date(2025,1,1):
+            raise ValueError("outside development period")
         self.intervals=list(months(start,end))
         self.roots=tuple(p.resolve() for p in (raw,warehouse,candles,output))
         if any(a==b or a in b.parents or b in a.parents for i,a in enumerate(self.roots) for b in self.roots[i+1:]):
