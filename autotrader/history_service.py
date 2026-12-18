@@ -75,7 +75,7 @@ def main():
     if not a.confirm_utc:
         p.error("explicit UTC provenance confirmation required")
     list(months(a.start,a.end))
-    if not date(2016,12,1)<=a.start<a.end<=date(2026,12,1) or a.experiment and a.end>date(2025,1,1):
+    if not date(2016,12,1)<=a.start<a.end<=date(2025,1,1):
         p.error("invalid processing range")
     stop=threading.Event()
     for sig in (signal.SIGTERM,signal.SIGINT):
