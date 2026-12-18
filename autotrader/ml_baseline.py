@@ -9,6 +9,7 @@ from pathlib import Path
 from .research_replay import candle_rows,millis
 from .qdm_bulk import months
 from .warehouse import sha
+from .development_boundary import development_range, guard_paths, check_manifest_month
 from datetime import datetime,timezone,timedelta
 
 PERIOD=900000
@@ -118,12 +119,15 @@ def experiment(rows,cutoff):
             "proxy_only":True,"research_accepted":False,"trade_execution_evaluated":False}
 
 def load(root,start,end,cost):
+    development_range(start,end)
     fingerprints={}
     rows=[]
     for first,last in months(start,end):
         key=first.strftime("%Y/%m")
         folder=root/key
+        guard_paths(folder,first,("manifest.json","15_mid.csv"))
         m=json.loads((folder/"manifest.json").read_text())
+        check_manifest_month(m,first)
         path=folder/"15_mid.csv"
         if m["start"]!=str(first) or m["end_inclusive"]!=str(last) or m["price_scale"]!=200000 or sha(path)!=m["outputs"]["15_mid.csv"]:
             raise ValueError("candle provenance mismatch")
@@ -160,3 +164,4 @@ def main():
         f.write("\n")
 if __name__=="__main__":
     main()
+
