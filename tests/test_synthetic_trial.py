@@ -1,4 +1,6 @@
 import sqlite3
+import json
+from autotrader.experiment_registry import identity
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +24,10 @@ class SyntheticTrialTests(unittest.TestCase):
             report = evaluate_fixture(db, spec, c, fixture)
             self.assertEqual(D(report["diagnostics"]["net"]), D("0.8"))
             self.assertFalse(report["trading_authorized"])
+            saved = json.loads((Path(tmp) / ("synthetic-" + report["trial"] + ".json")).read_text())
+            self.assertEqual(saved, report)
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(conn.execute("SELECT evidence FROM outcomes WHERE id=?", (report["trial"],)).fetchone()[0], identity(saved))
             with self.assertRaises(sqlite3.IntegrityError):
                 evaluate_fixture(db, spec, c, lambda: self.fail("duplicate ran"))
             cash = candidates()[0]
