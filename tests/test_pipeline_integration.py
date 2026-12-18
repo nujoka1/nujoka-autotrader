@@ -108,6 +108,16 @@ class PipelineIntegration(unittest.TestCase):
         self.assertEqual(result["reports"]["EXP-002/COMMISSION"]["costs"]["commission_points"], 13)
         self.assertTrue(all(r["ticks"] == 6 for r in result["reports"].values()))
 
+    def test_regime_attribution_stress_pipeline(self):
+        from autotrader.regime_analysis import run as analyze
+        result = analyze(self.w, self.c, self.start)
+        attribution = result["regime_attribution"]
+        self.assertEqual(len(attribution["candidates"]), 24)
+        self.assertEqual(attribution["observed_candle_close_counts"], {"unknown/unknown": 4})
+        self.assertFalse(result["research_accepted"])
+        self.assertTrue(all(x["total"]["closed_trades"] == 0 for x in
+                            attribution["candidates"].values()))
+
     def test_tampered_candles_rejected(self):
         with (self.c/"15_mid.csv").open("a") as f:
             f.write("corrupt\n")
