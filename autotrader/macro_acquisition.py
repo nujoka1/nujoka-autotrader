@@ -28,6 +28,38 @@ class AcquisitionError(Exception):
     """Sanitized acquisition failure."""
 
 
+class VintageUnavailable(AcquisitionError):
+    """Provider explicitly reported that a series has no ALFRED history."""
+
+
+_ALFRED_UNAVAILABLE = (
+    "Bad Request. The series does not exist in ALFRED but may exist in FRED. "
+    "Try setting realtime_start and realtime_end to today's date or removing "
+    "the realtime_start and realtime_end variables."
+)
+
+
+def _is_alfred_unavailable(exc, endpoint, params):
+    # Only classify the exact known provider error on an initial historical
+    # observations page. Never reveal or persist the provider's error body.
+    if (exc.code != 400 or endpoint != "series/observations"
+            or params.get("offset") != 0
+            or not {"realtime_start", "realtime_end"} <= params.keys()):
+        return False
+    try:
+        raw = exc.read(8193)
+        if len(raw) > 8192:
+            return False
+        payload = json.loads(raw, object_pairs_hook=unique_object,
+                             parse_constant=reject_constant)
+        return (isinstance(payload, dict) and type(payload.get("error_code")) is int
+                and payload["error_code"] == 400
+                and isinstance(payload.get("error_message"), str)
+                and " ".join(payload["error_message"].split()) == _ALFRED_UNAVAILABLE)
+    except (AttributeError, TypeError, ValueError, OSError, http.client.HTTPException, RecursionError):
+        return False
+
+
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -71,7 +103,12 @@ def fetch(endpoint, params, key, *, opener=None, sleeper=time.sleep):
         except error.HTTPError as exc:
             status = exc.code
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            exc.close()
+            try:
+                unavailable = _is_alfred_unavailable(exc, endpoint, params)
+            finally:
+                exc.close()
+            if unavailable:
+                raise VintageUnavailable("ALFRED historical vintage unavailable") from None
             if status not in RETRYABLE or attempt == 2:
                 raise AcquisitionError("FRED HTTP status " + str(status)) from None
             if status == 429 or retry_after is not None:
@@ -266,3 +303,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
