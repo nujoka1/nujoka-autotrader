@@ -12,6 +12,7 @@ from .research_replay import signals,candle_rows,millis
 from .warehouse import sha
 from .qdm_bulk import months
 from .process_history import publish
+from .development_boundary import development_month, guard_paths, check_manifest_month
 
 SCALE=D(100000)
 
@@ -119,9 +120,16 @@ def replay_capital(ticks,intents,account=Account(),policy=Policy(),costs=Costs()
     return {"ticks":count,"initial_usd":str(account.initial),"balance_usd":str(balance),"equity_usd":str(equity),"return_fraction":str((equity-account.initial)/account.initial),"max_drawdown_usd":str(drawdown),"max_drawdown_fraction":str(drawdown_fraction),"max_estimated_margin_usd":str(max_margin),"trades":trades,"rejections":dict(rejected),"halted":halted,"open_position":position is not None,"pending_entry":pending is not None,"pending_exit":exit_pending is not None,"future_signals":future}
 
 def run_month(w,c,first,last,account=Account(),policy=Policy(),costs=Costs(),regime=False):
-    import pyarrow.parquet as pq
+    if type(last) is not date:
+        raise ValueError("inclusive month end required")
+    development_month(first,last)
+    guard_paths(w,first,("manifest.json","ticks.parquet"))
+    guard_paths(c,first,("manifest.json","15_mid.csv"))
     wm=json.loads((w/"manifest.json").read_text())
+    check_manifest_month(wm,first)
     cm=json.loads((c/"manifest.json").read_text())
+    check_manifest_month(cm,first)
+    import pyarrow.parquet as pq
     p=w/"ticks.parquet"
     b=c/"15_mid.csv"
     if any(m["start"]!=str(first) or m["end_inclusive"]!=str(last) for m in (wm,cm)) or wm["timezone"]!="UTC" or wm["price_scale"]!=100000 or cm["price_scale"]!=200000 or wm["rows"]!=cm["ticks"] or sha(p)!=wm["parquet_sha256"] or cm["source_sha256"]!=wm["parquet_sha256"] or sha(b)!=cm["outputs"]["15_mid.csv"]:
@@ -166,3 +174,4 @@ def main():
 
 if __name__=="__main__":
     main()
+
