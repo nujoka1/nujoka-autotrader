@@ -28,6 +28,8 @@ def classify(observed,first,last):
             "calendar_reconciled":False}
 
 def audit_month(raw,warehouse,first,last):
+    if not date(2016,12,1)<=first<=last<date(2025,1,1):
+        raise ValueError("outside development period")
     import pyarrow.parquet as pq
     source=raw/"ticks.csv"
     rm=json.loads((raw/"manifest.json").read_text())
@@ -82,6 +84,8 @@ def main():
     p.add_argument("--end",type=date.fromisoformat,required=True)
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
+    if not date(2016,12,1)<=a.start<a.end<=date(2025,1,1):
+        p.error("outside development period")
     for first,last in months(a.start,a.end):
         key=first.strftime("%Y/%m")
         raw=Path("data/raw/dukascopy/EURUSD")/key
