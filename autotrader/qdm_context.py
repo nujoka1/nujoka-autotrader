@@ -62,7 +62,7 @@ def _partition_paths(root, start):
         raise ValueError("not a real staging directory")
 
 
-def verify_registry(output, symbols):
+def verify_registry(output, symbols, *, allow_empty=False):
     """Check only requested symbol metadata; ignore unrelated registry rows."""
     requested = set(symbols)
     found = {}
@@ -79,10 +79,18 @@ def verify_registry(output, symbols):
         symbol, instrument, timeframe, timezone = row[:4]
         if symbol in found or instrument not in (symbol, symbol + "_dukascopy"):
             raise ValueError("ambiguous QDM instrument for " + symbol)
-        if timeframe != "TICK" or timezone != "(UTC) Coordinated Universal Time, DST: No" or row[8] != "Dukascopy":
+        if timeframe != "TICK" or row[8] != "Dukascopy":
+            raise ValueError("expected Dukascopy tick symbol: " + symbol)
+        if timezone == "(UTC) Coordinated Universal Time, DST: No":
+            configured = "UTC"
+        elif allow_empty and row[3:8] == ["", "", "", "0", "0"]:
+            # QDM 126.3239 reports an empty new symbol without timezone
+            # metadata until data is acquired. No export is permitted yet.
+            configured = None
+        else:
             raise ValueError("expected Dukascopy UTC tick symbol: " + symbol)
         found[symbol] = {"symbol": symbol, "instrument": instrument,
-                         "timeframe": timeframe, "timezone_configured": "UTC",
+                         "timeframe": timeframe, "timezone_configured": configured,
                          "source": row[8]}
     if not header_seen or set(found) != requested:
         raise ValueError("requested symbols are not registered in QDM; register before acquisition")
@@ -100,19 +108,32 @@ def run(qdm, project_root, symbols, start, end, *, reserve_gib=100):
     with lock(original / ".qdm-bulk.lock") as fd:
         qdm_bulk._ACTIVE_LOCK_FDS.append(fd)
         try:
-            registry = subprocess.run(
-                [str(qdm), "-symbol", "action=list"], cwd=qdm.parent,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=120, check=True, pass_fds=(fd,))
-            identities = verify_registry(registry.stdout, symbols)
+            def inspect(requested, *, allow_empty=False):
+                registry = subprocess.run(
+                    [str(qdm), "-symbol", "action=list"], cwd=qdm.parent,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, timeout=120, check=True, pass_fds=(fd,))
+                return verify_registry(registry.stdout, requested,
+                                       allow_empty=allow_empty)
+
+            identities = inspect(symbols, allow_empty=True)
             root = _directory(base / "data/context/raw/dukascopy", create=True)
             for identity in identities.values():
                 print(json.dumps({"registered": identity}), flush=True)
             for symbol, first, last in jobs:
                 target = _directory(root / symbol, create=True)
                 _partition_paths(target, first)
+                options = {"symbol": symbol}
+                if identities[symbol]["timezone_configured"] is None:
+                    def verify_after_update(symbol=symbol):
+                        # Never interpret an unknown timezone as UTC. Require
+                        # the populated registry to establish UTC before export.
+                        identities[symbol] = inspect([symbol])[symbol]
+                        print(json.dumps({"after_update": identities[symbol]}),
+                              flush=True)
+                    options["verify_after_update"] = verify_after_update
                 status = qdm_bulk.acquire(qdm, target, first, last,
-                                          reserve_gib, symbol=symbol)
+                                          reserve_gib, **options)
                 print(json.dumps({"symbol": symbol, "month": str(first),
                                   "status": status}), flush=True)
         finally:
