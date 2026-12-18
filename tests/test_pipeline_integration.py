@@ -118,6 +118,13 @@ class PipelineIntegration(unittest.TestCase):
         self.assertTrue(all(x["total"]["closed_trades"] == 0 for x in
                             attribution["candidates"].values()))
 
+    def test_robustness_shared_warehouse_pass(self):
+        from autotrader.robustness import run_month
+        result = run_month(self.w, self.c, self.start)
+        self.assertEqual(len(result["reports"]), 28)
+        self.assertFalse(result["research_accepted"])
+        self.assertTrue(all(item["ticks"] == 6 for item in result["reports"].values()))
+
     def test_tampered_candles_rejected(self):
         with (self.c/"15_mid.csv").open("a") as f:
             f.write("corrupt\n")
