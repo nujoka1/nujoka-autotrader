@@ -11,7 +11,7 @@ import re
 import stat
 import time
 
-from .macro_acquisition import AcquisitionError, canonical, publish, unique_object, reject_constant
+from .macro_acquisition import AcquisitionError, VintageUnavailable, canonical, publish, unique_object, reject_constant
 from .macro_bulk import collect, PAGE, MAX_ROWS
 from .macro_catalogue import CATALOGUE, START, END, qualify
 
@@ -128,8 +128,54 @@ def read_bundle(path):
         os.close(fd)
 
 
+def gap_record(series, start, end):
+    return {"schema_version": 1, "source": "FRED/ALFRED", "series_id": series,
+            "observation_start": start.isoformat(), "observation_end": end.isoformat(),
+            "realtime_start": start.isoformat(), "realtime_end": end.isoformat(),
+            "status": "vintage_unavailable", "http_status": 400,
+            "reason": "provider_reported_series_not_in_alfred",
+            "research_accepted": False}
+
+
+def read_status(folder, series_ids, start, end):
+    completed, gaps = {}, {}
+    for sid in series_ids:
+        actual = folder / (sid + ".json")
+        gap = folder / (sid + ".unavailable.json")
+        has_actual, has_gap = os.path.lexists(actual), os.path.lexists(gap)
+        if has_actual and has_gap:
+            raise AcquisitionError("conflicting series artifacts")
+        if has_actual:
+            completed[sid] = verify(read_bundle(actual), sid, start, end)
+        elif has_gap:
+            if read_bundle(gap) != gap_record(sid, start, end):
+                raise AcquisitionError("invalid unavailable-series marker")
+            gaps[sid] = {"series_id": sid, "reason": "provider_reported_series_not_in_alfred"}
+    return completed, gaps
+
+
+def summarize(name, series_ids, completed, gaps):
+    return {"scope": name, "requested": len(series_ids),
+            "series": [completed[s] for s in series_ids if s in completed],
+            "unavailable": [gaps[s] for s in series_ids if s in gaps],
+            "completed": len(completed), "accounted_for": len(completed) + len(gaps),
+            "all_series_acquired": len(completed) == len(series_ids),
+            "research_accepted": False}
+
+
+def verify_summary(path, name, series_ids, completed, gaps):
+    """Accept an existing intact legacy all-success manifest without rewriting."""
+    expected = summarize(name, series_ids, completed, gaps)
+    if expected["accounted_for"] != len(series_ids):
+        raise AcquisitionError("existing acquisition manifest mismatch")
+    existing = read_bundle(path)
+    legacy = {k: expected[k] for k in ("scope", "series", "completed", "research_accepted")}
+    if existing != expected and (gaps or existing != legacy):
+        raise AcquisitionError("existing acquisition manifest mismatch")
+
+
 def run(root, key, mode="pilot", *, acquire=collect, sleeper=time.sleep, emit=print):
-    """Resume at series boundaries, never blindly resume provider offsets."""
+    """Resume at series boundaries; explicitly distinguish gaps from datasets."""
     name, series_ids, start, end = scope(mode)
     if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9]{32}", key):
         raise AcquisitionError("missing or invalid FRED_API_KEY")
@@ -141,23 +187,22 @@ def run(root, key, mode="pilot", *, acquire=collect, sleeper=time.sleep, emit=pr
             if not pilot_folder.is_dir() or pilot_folder.is_symlink():
                 raise AcquisitionError("successful pilot required before full acquisition")
             private_directory(pilot_folder)
-            for sid in pilot_ids:
-                verify(read_bundle(pilot_folder / (sid + ".json")), sid, pilot_start, pilot_end)
+            pilot_data, pilot_gaps = read_status(pilot_folder, pilot_ids, pilot_start, pilot_end)
+            if not {"FEDFUNDS", "CPIAUCSL"} <= pilot_data.keys():
+                raise AcquisitionError("successful FEDFUNDS and CPIAUCSL pilot required")
+            verify_summary(pilot_folder / "acquisition_manifest.json", pilot_name,
+                           pilot_ids, pilot_data, pilot_gaps)
         folder = private_directory(root / name)
-        completed = {}
-        for series in series_ids:
-            path = folder / (series + ".json")
-            if os.path.lexists(path):
-                completed[series] = verify(read_bundle(path), series, start, end)
+        completed, gaps = read_status(folder, series_ids, start, end)
         summary_path = folder / "acquisition_manifest.json"
         if os.path.lexists(summary_path):
-            expected = {"scope": name, "series": [completed[s] for s in series_ids if s in completed],
-                        "completed": len(completed), "research_accepted": False}
-            if len(completed) != len(series_ids) or read_bundle(summary_path) != expected:
-                raise AcquisitionError("existing acquisition manifest mismatch")
+            verify_summary(summary_path, name, series_ids, completed, gaps)
         for series in series_ids:
             if series in completed:
                 emit({"status": "reused", **completed[series]})
+                continue
+            if series in gaps:
+                emit({"status": "unavailable_reused", **gaps[series]})
                 continue
             sleeper(1)
             try:
@@ -168,11 +213,19 @@ def run(root, key, mode="pilot", *, acquire=collect, sleeper=time.sleep, emit=pr
                 publish(folder / (series + ".json"), bundle)
                 completed[series] = info
                 emit({"status": "published", **info})
+            except VintageUnavailable:
+                marker = gap_record(series, start, end)
+                publish(folder / (series + ".unavailable.json"), marker)
+                gaps[series] = {"series_id": series, "reason": marker["reason"]}
+                emit({"status": "unavailable", **gaps[series]})
             except (AcquisitionError, OSError):
                 emit({"status": "failed", "series_id": series})
                 raise
-        summary = {"scope": name, "series": [completed[s] for s in series_ids],
-                   "completed": len(completed), "research_accepted": False}
+        if not completed:
+            raise AcquisitionError("no series acquired")
+        if mode == "pilot" and not {"FEDFUNDS", "CPIAUCSL"} <= completed.keys():
+            raise AcquisitionError("successful FEDFUNDS and CPIAUCSL pilot required")
+        summary = summarize(name, series_ids, completed, gaps)
         if not os.path.lexists(summary_path):
             publish(summary_path, summary)
         emit(summary)
