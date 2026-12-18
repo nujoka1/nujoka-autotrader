@@ -128,7 +128,7 @@ def recover_publication(folder,start,stop,*,symbol="EURUSD"):
     os.replace(tmp,manifest)
     return True
 
-def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD"):
+def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_update=None):
     if not isinstance(symbol,str) or not symbol.isascii() or not symbol.isalnum() or symbol != symbol.upper():
         raise ValueError("invalid QDM symbol")
     if symbol != "EURUSD" and (start < date(2016,12,1) or stop >= date(2025,1,1) or start > stop):
@@ -159,6 +159,8 @@ def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD"):
     args=["symbols="+symbol,"datefrom="+start.strftime("%Y.%m.%d"),"dateto="+stop.strftime("%Y.%m.%d")]
     log=folder/"qdm.log"
     invoke(qdm,["-data","action=update",*args,"overwrite=false"],log)
+    if verify_after_update is not None:
+        verify_after_update()
     invoke(qdm,["-data","action=export",*args,"timeframe=TICK","format=Generic tick format (comma delimited)","outputdir="+str(stage.resolve())],log)
     candidates=list(stage.glob("*.csv"))
     if len(candidates)!=1:
