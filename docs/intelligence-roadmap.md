@@ -37,8 +37,10 @@ currency, impact, timestamps and source IDs, verify source ownership and
 hashes, and attest completeness of the coverage window. The policy merely
 compares those inputs; two distinct IDs/hashes are not proof of independence.
 The 24-hour maximum schedule age is a conservative proposed engineering
-assumption, not a fitted or broker-calibrated threshold. Actual as-of calendar
-acquisition and timestamp/DST reconciliation are NOT IMPLEMENTED by this draft.
+assumption, not a fitted or broker-calibrated threshold. A strict IANA timezone conversion helper normalizes supplied wall times and
+rejects ambiguous or nonexistent DST times; this does not establish that a
+source used the declared timezone. Actual as-of calendar acquisition and
+source timestamp/DST reconciliation are NOT IMPLEMENTED by this draft.
 No future release outcomes or subsequent calendar revisions may be substituted.
 A clear schedule is not permission to enter; existing positions and protective
 exits must not be blocked by news entry policy. Unscheduled news, spread,
