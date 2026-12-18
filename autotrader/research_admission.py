@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .candidate_spec import candidates, candidate_id
 
@@ -45,6 +46,30 @@ class NewsAssessment:
     @property
     def trading_authorized(self):
         return False
+
+
+
+def normalize_local_time(value, zone_name):
+    """Convert a naive wall time with an explicit IANA source timezone.
+
+    Reject nonexistent or ambiguous DST times rather than silently selecting
+    an offset. The caller must verify that the source actually uses this zone.
+    """
+    if (type(value) is not datetime or value.tzinfo is not None
+            or value.fold != 0 or type(zone_name) is not str or not zone_name):
+        raise ValueError("explicit source timezone and naive wall time required")
+    try:
+        zone = ZoneInfo(zone_name)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("unknown source timezone") from exc
+    possibilities = set()
+    for fold in (0, 1):
+        converted = value.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+        if converted.astimezone(zone).replace(tzinfo=None) == value:
+            possibilities.add(converted)
+    if len(possibilities) != 1:
+        raise ValueError("ambiguous or nonexistent source wall time")
+    return possibilities.pop()
 
 
 def _utc(value):
