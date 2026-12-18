@@ -50,7 +50,7 @@ def candle_rows(path):
                 raise ValueError("invalid candle row")
             yield (millis(datetime.fromisoformat(t)),*map(int,v))
 
-def run_many(warehouse,candles,configs):
+def run_many(warehouse,candles,configs,*,extra_spread_points=None):
     import pyarrow.parquet as pq
     w=json.loads((warehouse/"manifest.json").read_text())
     c=json.loads((candles/"manifest.json").read_text())
@@ -84,7 +84,7 @@ def run_many(warehouse,candles,configs):
             raise ValueError('invalid direction')
         stream=signals(bars(),lookback,stop_points,target_points,regime_filter)
         candidates[key]=(restrict(stream,direction),costs)
-    results=replay_many(ticks(),candidates)
+    results=replay_many(ticks(),candidates,extra_spread_points=extra_spread_points)
     if count!=w["rows"] or sha(tickpath)!=w["parquet_sha256"] or sha(barpath)!=c["outputs"]["15_mid.csv"]:
         raise ValueError("input changed during replay")
     reports={}
@@ -93,6 +93,9 @@ def run_many(warehouse,candles,configs):
         result["trades"]=[asdict(t) for t in result["trades"]]
         reports[key]={"strategy":"m15_mid_breakout_regime_v1" if regime_filter else "m15_mid_breakout_v1","regime_filter":regime_filter,"direction":direction,"lookback":lookback,"stop_points":stop_points,"target_points":target_points,"costs":asdict(costs),"start":w["start"],"end_inclusive":w["end_inclusive"],"ticks":count,"tick_sha256":w["parquet_sha256"],"candle_sha256":c["outputs"]["15_mid.csv"],"calendar_reconciled":False,"research_accepted":False,"capital_accounting":False,"result":result}
 
+    if extra_spread_points is not None:
+        for key, report in reports.items():
+            report["extra_spread_points"] = extra_spread_points[key]
     return reports
 
 def restrict(stream,direction):
@@ -116,3 +119,4 @@ def main():
     print(json.dumps({k:v for k,v in result["result"].items() if k!="trades"},indent=2))
 if __name__=="__main__":
     main()
+

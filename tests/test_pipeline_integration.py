@@ -12,8 +12,8 @@ from unittest.mock import patch
 from autotrader.qdm_bulk import validate
 from autotrader.warehouse import convert
 from autotrader.candle_store import build
-from autotrader.research_replay import run,millis,candle_rows
-from autotrader.tick_execution import Tick
+from autotrader.research_replay import run,run_many,millis,candle_rows
+from autotrader.tick_execution import Tick,Costs
 from autotrader.shadow_runtime import run as shadow
 from autotrader.execution_ledger import Ledger
 from autotrader.experiment_registry import NAME, list_records, sha256
@@ -90,6 +90,24 @@ class PipelineIntegration(unittest.TestCase):
                             and r["dataset"]["ticks"] == 6
                             and not r["research_accepted"] for r in records))
 
+    def test_spread_replays_actual_warehouse_quotes(self):
+        costs = Costs(max_spread_points=10)
+        spec = (2, 100, 200, costs, False, 0)
+        reports = run_many(self.w, self.c, {"base": spec, "wide": spec},
+                           extra_spread_points={"base": 0, "wide": 10})
+        self.assertEqual(len(reports["base"]["result"]["trades"]), 1)
+        self.assertEqual(len(reports["wide"]["result"]["trades"]), 0)
+        self.assertEqual(reports["wide"]["extra_spread_points"], 10)
+        self.assertEqual(reports["base"]["tick_sha256"], reports["wide"]["tick_sha256"])
+
+    def test_full_stress_matrix(self):
+        from autotrader.execution_stress import run as stress
+        result = stress(self.w, self.c, self.start)
+        self.assertEqual(len(result["reports"]), 24)
+        self.assertFalse(result["research_accepted"])
+        self.assertEqual(result["reports"]["EXP-002/COMMISSION"]["costs"]["commission_points"], 13)
+        self.assertTrue(all(r["ticks"] == 6 for r in result["reports"].values()))
+
     def test_tampered_candles_rejected(self):
         with (self.c/"15_mid.csv").open("a") as f:
             f.write("corrupt\n")
@@ -100,3 +118,4 @@ class PipelineIntegration(unittest.TestCase):
             f.write(b"corrupt")
         with self.assertRaises(ValueError):
             run(self.w,self.c,lookback=2)
+

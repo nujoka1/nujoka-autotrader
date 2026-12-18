@@ -121,8 +121,19 @@ def _machine(intents,costs):
         remaining+=int(order is not None)
     return {"trades":tuple(trades),"realized_points":equity,"marked_points":marked if last is not None else 0,"max_marked_drawdown_points":drawdown,"open_position":position is not None,"pending_exit":exit_pending is not None,"pending_entry":pending is not None,"expired_entries":expired,"ignored_signals":ignored,"future_signals":remaining}
 
-def replay_many(ticks,candidates):
-    """Share validated Tick objects across independent simulator states."""
+def replay_many(ticks,candidates,*,extra_spread_points=None):
+    """Share quotes; optional symmetric spread widening by candidate.
+
+    Widen both sides without modifying the historical mid or signal stream.
+    Only even nonnegative additional spread points are supported.
+    """
+    spread = ({k: 0 for k in candidates} if extra_spread_points is None
+              else dict(extra_spread_points))
+    if spread.keys() != candidates.keys() or any(
+            type(v) is not int or v < 0 or v % 2 for v in spread.values()):
+        raise ValueError("invalid spread scenario mapping")
+    widths = set(spread.values())
+    unstressed = widths == {0}
     machines={k:_machine(intents,costs) for k,(intents,costs) in candidates.items()}
     if not machines:
         raise ValueError("empty experiment")
@@ -130,8 +141,16 @@ def replay_many(ticks,candidates):
         for m in machines.values():
             next(m)
         for tick in ticks:
-            for m in machines.values():
-                m.send(tick)
+            if unstressed:
+                for m in machines.values():
+                    m.send(tick)
+            else:
+                if not isinstance(tick, Tick):
+                    raise ValueError("invalid tick")
+                quotes = {w: Tick(tick.ms, tick.bid-w//2, tick.ask+w//2)
+                          if w else tick for w in widths}
+                for key, machine in machines.items():
+                    machine.send(quotes[spread[key]])
         results={}
         for key,m in machines.items():
             try:
@@ -147,3 +166,4 @@ def replay_many(ticks,candidates):
 
 def replay(ticks,intents,costs=Costs()):
     return replay_many(ticks,{"single":(intents,costs)})["single"]
+
