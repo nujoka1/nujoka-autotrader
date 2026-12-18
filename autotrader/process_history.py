@@ -35,8 +35,8 @@ def process(start,end,raw,warehouse,candles,output,*,utc_confirmed=False,
         raise ValueError("explicit UTC confirmation required")
     if type(max_months) is not int or not 1<=max_months<=120:
         raise ValueError("invalid month limit")
-    if not date(2016,12,1)<=start<end<=date(2026,12,1):
-        raise ValueError("outside acquisition scope")
+    if not date(2016,12,1)<=start<end<=date(2025,1,1):
+        raise ValueError("outside development period")
     if experiment and end>date(2025,1,1):
         raise ValueError("experiments restricted to development period")
     intervals=list(months(start,end))
