@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from autotrader.candidate_spec import candidates, candidate_id
 from autotrader.research_admission import (
-    CalendarSnapshot, ScheduledEvent, assess_news, review_proposal,
+    CalendarSnapshot, ScheduledEvent, assess_news, review_proposal, normalize_local_time,
     DEVELOPMENT_END, NEWS_WINDOW, MAX_CALENDAR_AGE,
 )
 
@@ -82,6 +82,21 @@ class ResearchAdmissionTests(unittest.TestCase):
                     self.now.replace(tzinfo=None)):
             with self.subTest(now=now):
                 self.assertEqual(assess_news(now, self.a, self.b).status, "unverified")
+
+    def test_eastern_standard_and_daylight_time(self):
+        winter = normalize_local_time(datetime(2018, 1, 12, 8, 30), "America/New_York")
+        summer = normalize_local_time(datetime(2018, 7, 13, 8, 30), "America/New_York")
+        self.assertEqual(winter, datetime(2018, 1, 12, 13, 30, tzinfo=timezone.utc))
+        self.assertEqual(summer, datetime(2018, 7, 13, 12, 30, tzinfo=timezone.utc))
+
+    def test_ambiguous_nonexistent_and_unknown_timezone_rejected(self):
+        for stamp in (datetime(2018, 3, 11, 2, 30), datetime(2018, 11, 4, 1, 30)):
+            with self.subTest(stamp=stamp), self.assertRaises(ValueError):
+                normalize_local_time(stamp, "America/New_York")
+        with self.assertRaises(ValueError):
+            normalize_local_time(datetime(2018, 1, 12, 8, 30), "invalid/zone")
+        with self.assertRaises(ValueError):
+            normalize_local_time(self.now, "America/New_York")
 
     def test_proposal_accepts_only_catalog_identity(self):
         candidate = candidate_id(candidates()[1])
