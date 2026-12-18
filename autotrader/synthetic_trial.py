@@ -1,4 +1,7 @@
 """Synthetic-only integration harness; no historical or broker access."""
+import os
+from pathlib import Path
+from .process_history import publish
 from .candidate_spec import candidate_id
 from .cost_accounting import net_usd
 from .experiment_registry import identity
@@ -32,5 +35,12 @@ def evaluate_fixture(db, spec, candidate, fixture):
     except Exception as exc:
         finish_trial(db, trial, "failed", identity({"trial": trial, "error_type": type(exc).__name__}))
         raise
+    report_path = Path(db).parent / ("synthetic-" + trial + ".json")
+    publish(report_path, report)
+    fd = os.open(report_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     finish_trial(db, trial, "completed", identity(report))
     return report
