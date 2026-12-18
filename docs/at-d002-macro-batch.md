@@ -18,7 +18,7 @@ Review the actual provider response and qualification manifests before:
 
     python -m autotrader.macro_batch --mode full --root "$HOME/Projects/nujoka-autotrader-macro-data"
 
-Full mode requires the three completed pilot bundles. It fetches all 20
+Full mode requires validated FEDFUNDS and CPIAUCSL pilot bundles and an accounted-for ECBDFR outcome; the exact provider-confirmed ALFRED availability failure may be recorded as a gap. It fetches all 20
 registered series for 2015–2024. Both modes use a shared local flock, reject
 alias output paths and nonprivate output directories, verify existing
 artifacts before reuse, and publish exclusive JSON bundles and a final
@@ -33,3 +33,18 @@ responses or independent proofs of provenance. The provider may clip
 intervals, revise historical records, or omit vintages. There is no Parquet
 normalization or time-of-day feature join yet. No market data from 2025+
 may be requested. Local file integrity is not an independent OS holdout seal.
+
+
+## Provider-confirmed ALFRED unavailable series
+
+The real ECBDFR pilot returned HTTP 400 explicitly stating that the series
+does not exist in ALFRED. The collector recognizes only this exact provider
+message for the first page of a historical observations request. It never
+follows the provider suggestion to use today's data. Other HTTP 400 errors,
+partial download failures and invalid responses still terminate the batch.
+A confirmed gap is persisted as a separate immutable
+`<series>.unavailable.json` marker; it is not an observation data bundle.
+The batch manifest distinguishes requested, acquired, unavailable and
+accounted-for counts. `all_series_acquired` is false if any gap exists.
+A later alternative-source acquisition requires separate qualification and
+must not overwrite this evidence. Prior completed JSON bundles remain valid.
