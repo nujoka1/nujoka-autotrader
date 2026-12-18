@@ -47,6 +47,8 @@ def batches(path,size=65536):
             yield rows
 
 def convert(raw,dest,start,stop,utc_confirmed=False):
+    if not date(2016,12,1)<=start<=stop<date(2025,1,1):
+        raise ValueError("outside development period")
     if utc_confirmed is not True:
         raise ValueError("explicit UTC provenance confirmation required")
     import pyarrow as pa
@@ -92,11 +94,14 @@ def main():
     p.add_argument("--raw",type=Path,default=Path("data/raw/dukascopy/EURUSD"))
     p.add_argument("--dest",type=Path,default=Path("data/parquet/EURUSD"))
     p.add_argument("--start",type=date.fromisoformat,default=date(2016,12,1))
-    p.add_argument("--end",type=date.fromisoformat,default=date(2026,12,1))
+    p.add_argument("--end",type=date.fromisoformat,default=date(2025,1,1))
     p.add_argument("--confirm-utc",action="store_true")
     a=p.parse_args()
     if not a.confirm_utc:
         p.error("confirm UTC source metadata before conversion")
+    if not date(2016,12,1)<=a.start<a.end<=date(2025,1,1):
+        p.error("outside development period")
+    list(months(a.start,a.end))
     a.dest.mkdir(parents=True,exist_ok=True)
     lock=a.dest/".warehouse.lock"
     with processing_lock(lock):
