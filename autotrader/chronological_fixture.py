@@ -35,5 +35,5 @@ def start_fixture(store,asof_ms,*,side,conditions,sessions,calendar,evidence,
     if risk["allowed"] is not True:
         return FixtureStart(receipt.sha256,None,risk["reason"])
     intent=from_receipt(receipt,side=side)
-    store.begin(intent)
+    store.begin(intent,receipt=receipt)
     return FixtureStart(receipt.sha256,intent,risk["reason"])
