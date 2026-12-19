@@ -54,3 +54,77 @@ def initialize(directory, config):
                 db.execute("INSERT INTO monitoring_control VALUES(1,?,?,?,?)",
                            (config.canonical(),config.sha256,state.canonical(),state.sha256))
     return state
+
+
+def append(directory, config, event):
+    """Offline append; replay all bounded history before accepting a new event."""
+    from .monitoring_event import MonitoringEvent, decode_event
+    from .monitoring_transition import advance_equity, advance_cost
+    from .monitoring_decode import decode_state
+    from .supervisor_interlock import halt_status
+    if type(config) is not MonitoringConfig or type(event) is not MonitoringEvent:
+        raise ValueError("typed append context required")
+    root=Path(directory)
+    info=root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        raise ValueError("private owned monitoring directory required")
+    with lock(root/"monitoring-owner"):
+        if halt_status(root)!="persistent_halt":
+            raise ValueError("missing valid halt")
+        path=root/"monitoring.sqlite"
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode&0o077 or info.st_size>128*1024*1024:
+            raise ValueError("invalid monitoring database")
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True,timeout=1)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA trusted_schema=OFF")
+            with transaction(db):
+                if db.execute("PRAGMA user_version").fetchone()!=(1,) or db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+                    raise ValueError("invalid monitoring database")
+                if db.execute("SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()!=[("table","monitoring_control"),("table","monitoring_events")]:
+                    raise ValueError("unexpected schema objects")
+                rows=db.execute("SELECT id,config,config_sha256,state,state_sha256 FROM monitoring_control LIMIT 2").fetchall()
+                if len(rows)!=1 or rows[0][:3]!=(1,config.canonical(),config.sha256):
+                    raise ValueError("frozen configuration mismatch")
+                saved=decode_state(rows[0][3],config)
+                if saved.sha256!=rows[0][4]:
+                    raise ValueError("checkpoint digest mismatch")
+                state=MonitoringState.initial(config)
+                previous={}
+                seen=set()
+                duplicate=False
+                last_assessed=-1
+                payload=event.canonical()
+                def advance(item):
+                    nonlocal state,last_assessed
+                    if item.assessed_ms<last_assessed:
+                        raise ValueError("assessment clock regression")
+                    prior=previous.get(item.stream)
+                    if item.stream=="equity":
+                        state,_=advance_equity(config,state,item.observation,item.assessed_ms,previous=prior)
+                    else:
+                        if item.execution_id in seen:
+                            raise ValueError("execution identity reused")
+                        state=advance_cost(config,state,item.observation,item.assessed_ms,previous=prior)
+                        seen.add(item.execution_id)
+                    previous[item.stream]=item.observation
+                    last_assessed=item.assessed_ms
+                for ordinal,stream,sequence,execution_id,raw in db.execute("SELECT ordinal,stream,sequence,execution_id,payload FROM monitoring_events ORDER BY ordinal LIMIT 10001"):
+                    item=decode_event(raw)
+                    if ordinal!=state.event_count+1 or (stream,sequence,execution_id)!=(item.stream,item.sequence,item.execution_id):
+                        raise ValueError("event index mismatch")
+                    advance(item)
+                    if (stream,sequence)==(event.stream,event.sequence):
+                        if raw!=payload:
+                            raise ValueError("sequence conflict")
+                        duplicate=True
+                if state!=saved:
+                    raise ValueError("replay checkpoint mismatch")
+                if duplicate:
+                    return state,"duplicate"
+                advance(event)
+                db.execute("INSERT INTO monitoring_events VALUES(?,?,?,?,?)",
+                           (state.event_count,event.stream,event.sequence,event.execution_id,payload))
+                db.execute("UPDATE monitoring_control SET state=?,state_sha256=? WHERE id=1",
+                           (state.canonical(),state.sha256))
+                return state,"appended"
