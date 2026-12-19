@@ -163,3 +163,46 @@ class FixtureExecutionTests(unittest.TestCase):
         result=subprocess.run([sys.executable,"-c",code,str(self.path)],
                               capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_risk_receipt_integration(self):
+        from dataclasses import replace
+        from test_risk_integration import inputs,NOW
+        from autotrader.risk_receipt import record_admission
+        from autotrader.execution_intent import from_receipt
+        receipt=record_admission(NOW,**inputs())
+        intent=from_receipt(receipt,side=1)
+        self.assertEqual(intent.receipt_sha256,receipt.sha256)
+        self.assertEqual(intent.candidate_id,"a")
+        self.assertEqual(intent.stop_points,100)
+        self.assertFalse(intent.trading_authorized)
+        self.assertNotEqual(intent.intent_id,from_receipt(receipt,side=-1).intent_id)
+        with self.assertRaises(ValueError):
+            from_receipt(replace(receipt,payload=receipt.payload+b" "),side=1)
+        args=inputs()
+        args["snapshot"]=replace(args["snapshot"],halted=True)
+        with self.assertRaises(ValueError):
+            from_receipt(record_admission(NOW,**args),side=1)
+
+    def test_forced_termination_recovery(self):
+        import subprocess
+        import sys
+        import select
+        code=("from autotrader.fixture_execution_store import FixtureStore; "
+              "from autotrader.execution_intent import ExecutionIntent; "
+              "from autotrader.execution_events import ExecutionEvent; "
+              "import sys,time; s=FixtureStore(sys.argv[1]); "
+              "i=ExecutionIntent('a'*64,'candidate','EURUSD',1,1000,200); "
+              "s.begin(i); s.apply(ExecutionEvent('fill',i.intent_id,'fill',400)); "
+              "print('ready',flush=True); time.sleep(60)")
+        p=subprocess.Popen([sys.executable,"-c",code,str(self.path)],
+                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            self.assertTrue(select.select([p.stdout],[],[],10)[0],"child readiness timeout")
+            self.assertEqual(p.stdout.readline().strip(),"ready")
+        finally:
+            p.kill()
+            p.communicate(timeout=10)
+        with FixtureStore(self.path,recover=True) as s:
+            self.assertEqual(s.state().filled,400)
+            self.assertTrue(s.state().halted)
+            self.assertFalse(s.confirmed_flat())
