@@ -54,3 +54,19 @@ class GrossPersistenceTests(unittest.TestCase):
             self.assertTrue(s.fresh_gross_flat(1000))
             s.apply(ExecutionEvent("late",self.intent.intent_id,"fill",100))
             self.assertFalse(s.fresh_gross_flat(1000))
+
+    def test_contradictory_net_veto_survives_restart(self):
+        from dataclasses import replace
+        with FixtureStore(self.path) as s:
+            self.begin(s)
+            g=self.inventory()
+            s.reconcile_gross(g,1000)
+            self.assertTrue(s.fresh_gross_flat(1000))
+            obs=replace(g.observation,observation_id="contradiction",observed_ms=1001,pending_orders=1)
+            self.assertEqual(s.reconcile_flat(obs,1001),"external_exposure")
+            self.assertFalse(s.fresh_gross_flat(1001))
+            s.reconcile_gross(self.inventory("later"),1001)
+            self.assertFalse(s.fresh_gross_flat(1001))
+        with FixtureStore(self.path,recover=True) as s:
+            self.assertFalse(s.fresh_gross_flat(1001))
+            self.assertTrue(s.state().halted)
