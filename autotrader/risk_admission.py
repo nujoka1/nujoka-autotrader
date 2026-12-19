@@ -1,7 +1,10 @@
 """Synthetic decision-to-risk boundary. No dispatch authority."""
 from dataclasses import dataclass
 from decimal import Decimal
-from .decision_engine import ResearchDecision
+from .decision_engine import ResearchDecision, decide
+from .candidate_risk import CandidateRisk, matches
+from .market_conditions import EPOCH, TimedQuote
+from datetime import timedelta
 from .risk_gate import Snapshot, Policy, Decision, assess, reject
 
 
@@ -16,7 +19,7 @@ class ResearchAdmission:
         return False
 
 
-def assess_research_decision(decision, snapshot, policy):
+def _assess_research_decision(decision, snapshot, policy, *, contract=None, evidence=None, quote=None):
     """Hypothetical sizing only; caller-supplied objects are not authenticated.
 
     A common clock is necessary but does not establish quote identity,
@@ -44,8 +47,8 @@ def assess_research_decision(decision, snapshot, policy):
     if (type(snapshot.bid) is not Decimal or type(snapshot.ask) is not Decimal
             or not snapshot.bid.is_finite() or not snapshot.ask.is_finite()):
         return deny("invalid_quote")
-    quote = context.conditions.quote
-    if (quote is None
+    observed_quote = context.conditions.quote
+    if (type(quote) is not TimedQuote or quote != observed_quote
             or snapshot.bid != Decimal(quote.bid_points)/100000
             or snapshot.ask != Decimal(quote.ask_points)/100000
             or type(snapshot.quote_ms) is not int
@@ -53,9 +56,34 @@ def assess_research_decision(decision, snapshot, policy):
         return deny("quote_identity_mismatch")
     if (snapshot.ask-snapshot.bid)*100000 != context.conditions.spread_points:
         return deny("spread_context_mismatch")
-    # Until candidate-specific stops and quote/account provenance are bound,
-    # do not expose positive hypothetical sizing through this boundary.
+    selected = ranking.ranked_candidates[0]
+    if (type(contract) is not CandidateRisk or evidence is None
+            or evidence.candidate_id != selected
+            or not matches(contract, evidence, snapshot)):
+        return deny("candidate_risk_binding_unverified")
     risk = assess(snapshot, policy)
     if not risk.allowed:
         return ResearchAdmission(None, now, risk)
-    return deny("candidate_risk_binding_unverified")
+    return ResearchAdmission(selected, now, risk)
+
+
+def assess_research_decision(decision, snapshot, policy):
+    """Legacy caller-supplied decision path remains fail-closed."""
+    return _assess_research_decision(decision, snapshot, policy)
+
+
+def admit_fixture(asof_ms, *, conditions, sessions, calendar, evidence,
+                  opportunity_policy, snapshot, risk_policy, contract, quote):
+    """Derive the research decision internally; admit hypothetical sizing only."""
+    decision = decide(asof_ms, conditions=conditions, sessions=sessions,
+                      calendar=calendar, evidence=evidence, policy=opportunity_policy)
+    selected = None
+    if decision.ranking is not None and decision.ranking.ranked_candidates:
+        candidate_id = decision.ranking.ranked_candidates[0]
+        now = EPOCH + timedelta(milliseconds=asof_ms)
+        eligible = tuple(item for item in evidence
+                         if item.available_at <= now and item.candidate_id == candidate_id)
+        if len(eligible) == 1:
+            selected = eligible[0]
+    return _assess_research_decision(decision, snapshot, risk_policy,
+                                     contract=contract, evidence=selected, quote=quote)
