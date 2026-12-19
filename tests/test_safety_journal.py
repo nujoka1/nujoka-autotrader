@@ -1,0 +1,53 @@
+import tempfile
+import unittest
+from pathlib import Path
+from autotrader.safety_journal import append,recover
+from autotrader.integrated_safety import SafetyAssessment
+from autotrader.supervisor_health import Clock
+
+class SafetyJournalTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.journal=self.root/"safety-journal"
+        self.assessment=SafetyAssessment("persistent_halt","exposure_unresolved",True,False)
+    def add(self,stamp):
+        return append(self.root,Clock("12345678-1234-1234-1234-123456789abc",stamp,stamp),self.assessment)
+    def test_replay_checkpoint(self):
+        first=self.add(1000)
+        second=self.add(1001)
+        self.assertEqual(first[0],1)
+        self.assertEqual(second[0],2)
+        self.assertNotEqual(first[1],second[1])
+        self.assertEqual(recover(self.root,expected_checkpoint=second),second)
+    def test_mutation(self):
+        self.add(1000)
+        p=self.journal/"00000001.json"
+        p.write_text(p.read_text().replace("exposure_unresolved","forged"))
+        with self.assertRaises(ValueError):
+            recover(self.root)
+    def test_gap(self):
+        self.add(1000)
+        self.add(1001)
+        (self.journal/"00000001.json").unlink()
+        with self.assertRaises(ValueError):
+            recover(self.root)
+    def test_suffix_truncation(self):
+        first=self.add(1000)
+        second=self.add(1001)
+        (self.journal/"00000002.json").unlink()
+        self.assertEqual(recover(self.root),first)
+        with self.assertRaises(ValueError):
+            recover(self.root,expected_checkpoint=second)
+    def test_clock_regression(self):
+        first=self.add(1000)
+        with self.assertRaises(ValueError):
+            self.add(999)
+        self.assertEqual(recover(self.root),first)
+    def test_duplicate_sequence(self):
+        self.add(1000)
+        p=self.journal/"00000001.json"
+        (self.journal/"00000002.json").write_bytes(p.read_bytes())
+        with self.assertRaises(ValueError):
+            recover(self.root)
