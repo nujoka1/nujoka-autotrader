@@ -122,3 +122,43 @@ def validate_snapshot(directory):
             if encode(actual)!=encode(expected):
                 raise ValueError("snapshot journal mismatch")
             return count,head
+
+def reconstruct_snapshot(directory, *, expected_checkpoint):
+    """Repair only a missing snapshot or an exact older journal projection."""
+    from .supervisor_interlock import halt_status
+    from .supervisor_runtime import publish
+    directory=Path(directory)
+    root=directory/"safety-journal"
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError("missing journal")
+    def projection(seq):
+        row=read_bounded(root/f"{seq:08d}.json")
+        p=row["payload"]
+        return {"protocol":"integrated_safety_fixture_v1",
+                "clock":p["clock"],"assessment":p["assessment"],
+                "journal_sequence":seq,"journal_sha256":row["sha256"],
+                "trading_authorized":False,"flatten_authorized":False}
+    with lock(directory/"integrated-safety-owner"):
+        with lock(root/"owner"):
+            if halt_status(directory)!="persistent_halt":
+                raise ValueError("missing halt evidence")
+            count,head,_=_replay(root)
+            if (not count or type(expected_checkpoint) is not tuple
+                    or len(expected_checkpoint)!=2
+                    or type(expected_checkpoint[0]) is not int
+                    or type(expected_checkpoint[1]) is not str
+                    or expected_checkpoint!=(count,head)):
+                raise ValueError("checkpoint mismatch")
+            path=directory/"integrated-safety.json"
+            if path.is_symlink():
+                raise ValueError("invalid snapshot path")
+            if path.exists():
+                actual=read_bounded(path)
+                seq=actual.get("journal_sequence") if type(actual) is dict else None
+                if (type(seq) is not int or not 1<=seq<=count
+                        or encode(actual)!=encode(projection(seq))):
+                    raise ValueError("preserve inconsistent snapshot")
+                if seq==count:
+                    return count,head
+            publish(path,projection(count))
+            return count,head
