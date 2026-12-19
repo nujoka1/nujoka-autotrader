@@ -49,7 +49,7 @@ class AvailableEvent:
             raise ValueError("invalid available event")
 
 def apply_sequence(store,start,events,*,asof_ms):
-    """Bounded in-process synthetic batch; no durable availability watermark."""
+    """Bounded in-process synthetic batch; durable per-event availability watermark."""
     if (type(store) is not FixtureStore or type(start) is not FixtureStart
             or start.intent is None or type(events) is not tuple or len(events)>10000
             or type(asof_ms) is not int or asof_ms<0):
@@ -62,6 +62,9 @@ def apply_sequence(store,start,events,*,asof_ms):
         raise ValueError("missing admission evidence")
     store._verify_receipt(state)
     previous=json.loads(row[0])["admission"]["asof_ms"]
+    last=store.db.execute("SELECT MAX(available_ms) FROM fixture_availability").fetchone()[0]
+    if last is not None:
+        previous=max(previous,last)
     if asof_ms<previous:
         raise ValueError("clock precedes admission")
     for item in events:
@@ -69,4 +72,4 @@ def apply_sequence(store,start,events,*,asof_ms):
                 or item.event.intent_id!=start.intent.intent_id):
             raise ValueError("invalid chronological event")
         previous=item.available_ms
-    return tuple((item.available_ms,item.event.event_id,store.apply(item.event)) for item in events)
+    return tuple((item.available_ms,item.event.event_id,store.apply(item.event,available_ms=item.available_ms)) for item in events)
