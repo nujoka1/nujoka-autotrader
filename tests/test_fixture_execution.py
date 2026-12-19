@@ -65,13 +65,30 @@ class FixtureExecutionTests(unittest.TestCase):
     def test_invalid_transitions(self):
         with FixtureStore(self.path) as s:
             s.begin(self.intent)
-            self.assertEqual(s.apply(self.event("a","fill",1001)),"invalid_halted")
+            self.assertEqual(s.apply(self.event("a","close_fill",1)),"invalid_halted")
             self.assertEqual(s.state().filled,0)
             self.assertTrue(s.state().halted)
             self.assertEqual(s.apply(self.event("b","fill",400)),"applied")
             self.assertEqual(s.apply(self.event("c","protect",400,stop_id="s",stop_distance_points=201)),"invalid_halted")
             self.assertEqual(s.apply(self.event("d","protect",399,stop_id="s",stop_distance_points=200)),"invalid_halted")
             self.assertEqual(s.state().state,"open_unprotected")
+
+    def test_overfill_persisted_and_replayed(self):
+        with FixtureStore(self.path) as s:
+            s.begin(self.intent)
+            event=self.event("overfill","fill",1001)
+            self.assertEqual(s.apply(event),"applied")
+            self.assertEqual(s.apply(event),"duplicate")
+            self.assertEqual((s.state().open_units,s.state().state,s.state().halted),
+                             (1001,"unknown",True))
+            self.assertEqual(s.reconcile_flat(self.observation(),1000),"local_exposure_unresolved")
+            self.assertFalse(s.fresh_flat(1000))
+            self.assertFalse(s.state().trading_authorized)
+        with FixtureStore(self.path,recover=True) as s:
+            self.assertEqual((s.state().open_units,s.state().state,s.state().halted),
+                             (1001,"unknown",True))
+            self.assertFalse(s.confirmed_flat())
+            self.assertFalse(s.fresh_flat(1000))
 
     def test_reconciliation_rejections(self):
         with FixtureStore(self.path) as s:
@@ -121,7 +138,7 @@ class FixtureExecutionTests(unittest.TestCase):
 
     def test_schema_version(self):
         with FixtureStore(self.path) as s:
-            s.db.execute("PRAGMA user_version=1")
+            s.db.execute("PRAGMA user_version=2")
         with self.assertRaises(ValueError):
             FixtureStore(self.path,recover=True)
 
