@@ -1,5 +1,8 @@
 """Isolated synthetic ledger extension; never open a legacy database."""
 import sqlite3
+import fcntl
+import os
+import stat
 import json
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -15,6 +18,22 @@ def encode(value):
 
 class FixtureStore:
     def __init__(self,path,*,recover=False):
+        p=Path(path).absolute()
+        if p.is_symlink():
+            raise ValueError("symlink database forbidden")
+        p=p.parent.resolve()/p.name
+        lock=p.with_name(p.name+".owner.lock")
+        self._owner_fd=os.open(lock,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(self._owner_fd).st_mode):
+                raise ValueError("invalid ownership lock")
+            fcntl.flock(self._owner_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            self._initialize(p,recover=recover)
+        except BaseException:
+            os.close(self._owner_fd)
+            raise
+
+    def _initialize(self,path,*,recover=False):
         if type(recover) is not bool:
             raise ValueError("invalid recovery flag")
         if recover:
@@ -145,4 +164,15 @@ class FixtureStore:
             return outcome
 
     def close(self):
-        self.db.close()
+        if self._owner_fd is not None:
+            try:
+                self.db.close()
+            finally:
+                os.close(self._owner_fd)
+                self._owner_fd=None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self,*args):
+        self.close()
