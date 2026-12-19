@@ -22,6 +22,8 @@ class EquityAssessment:
         return False
 
 def assess_equity(observation, baseline, now_ms, policy=Policy(), *, previous=None):
+    if type(observation) is not EquityObservation:
+        return EquityAssessment("inconclusive",("invalid_equity_observation",))
     if type(baseline) is not EquityBaseline or type(policy) is not Policy:
         return EquityAssessment("inconclusive",("invalid_baseline_or_policy",))
     result=qualify(observation,now_ms,account_id=baseline.account_id,
