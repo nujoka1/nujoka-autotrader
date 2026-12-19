@@ -109,3 +109,25 @@ def assess_fixture_safety(directory,store,start,now,snapshot,policy):
         store._check_observation_clock(now.utc_ms)
         store._verify_operations(state)
     return record_safety(directory,store,now,snapshot,policy)
+
+def record_fixture_monitoring(directory,store,start,config,event,*,asof_ms):
+    """Append typed monitoring evidence in an offline fixture context."""
+    from .monitoring_contract import MonitoringConfig
+    from .monitoring_event import MonitoringEvent
+    from .monitoring_store import append
+    if (type(store) is not FixtureStore or type(start) is not FixtureStart
+            or start.intent is None or type(config) is not MonitoringConfig
+            or type(event) is not MonitoringEvent or type(asof_ms) is not int
+            or not 0<=event.assessed_ms<=asof_ms):
+        raise ValueError("invalid monitoring context")
+    with store.transaction():
+        state=store.state()
+        if state is None or state.intent!=start.intent:
+            raise ValueError("intent mismatch")
+        row=store.db.execute("SELECT sha256 FROM fixture_receipt WHERE id=1").fetchone()
+        if row is None or row[0]!=start.receipt_sha256:
+            raise ValueError("missing admission evidence")
+        store._verify_receipt(state)
+        store._check_observation_clock(event.assessed_ms)
+        store._verify_operations(state)
+    return append(directory,config,event)
