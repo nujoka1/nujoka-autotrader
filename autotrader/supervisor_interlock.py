@@ -58,29 +58,23 @@ def assess_admission(directory, now):
 
 def assess_worker(directory, now, snapshot, policy):
     """Diagnostic composition only; never returns an authorized admission."""
-    from .supervisor_process import publication_fresh
+    from .supervisor_process import publication_valid
     from .risk_gate import assess, Snapshot, Policy
     if type(now) is not Clock:
         return InterlockDecision(False,"invalid_clock")
     path=Path(directory)/"health.json"
-    if not publication_fresh(path,now):
-        return InterlockDecision(False,"supervisor_missing_or_stale")
     try:
         data=read_bounded(path)
+    except (OSError,ValueError,TypeError):
+        return InterlockDecision(False,"supervisor_missing_or_stale")
+    if not publication_valid(data,now):
+        return InterlockDecision(False,"supervisor_missing_or_stale")
+    try:
         health=data["health"]
         if (type(health) is not dict or health["healthy"] is not True
                 or health["reasons"]!=[] or health["reconciliation_required"] is not False):
             return InterlockDecision(False,"supervisor_unhealthy")
-        # Revalidate the same publication snapshot, not a separate file read.
-        stamp=Clock(**data["clock"])
-        elapsed=now.monotonic_ms-stamp.monotonic_ms
-        wall=now.utc_ms-stamp.utc_ms
-        if (data["protocol"]!="supervisor_fixture_v1"
-                or data["halted"] is not True or data["trading_authorized"] is not False
-                or stamp.boot!=now.boot or not 0<=elapsed<5000
-                or not 0<=wall<5000 or abs(wall-elapsed)>1000):
-            return InterlockDecision(False,"supervisor_invalid")
-    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+    except (ValueError,TypeError,KeyError,AttributeError):
         return InterlockDecision(False,"supervisor_invalid")
     if type(snapshot) is not Snapshot or type(policy) is not Policy or snapshot.now_ms!=now.utc_ms:
         return InterlockDecision(False,"risk_context_mismatch")
