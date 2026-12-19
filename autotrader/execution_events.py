@@ -10,6 +10,8 @@ class ExecutionEvent:
     intent_id: str
     kind: str
     units: int = 0
+    stop_id: str | None = None
+    stop_distance_points: int | None = None
 
     def __post_init__(self):
         identifier(self.event_id)
@@ -19,6 +21,12 @@ class ExecutionEvent:
                 or type(self.units) is not int or not 0<=self.units<=10000
                 or ((self.kind in ("fill","protect","close_fill")) != (self.units>0))):
             raise ValueError("invalid synthetic event")
+        if self.kind=="protect":
+            identifier(self.stop_id)
+            if type(self.stop_distance_points) is not int or not 0<self.stop_distance_points<=100000:
+                raise ValueError("invalid protection distance")
+        elif self.stop_id is not None or self.stop_distance_points is not None:
+            raise ValueError("unexpected protection fields")
 
 
 @dataclass(frozen=True)
@@ -29,6 +37,20 @@ class Exposure:
     protected: int = 0
     state: str = "pending"
     halted: bool = False
+    stop_id: str | None = None
+
+    def __post_init__(self):
+        if (type(self.intent) is not ExecutionIntent
+                or any(type(v) is not int for v in (self.filled,self.closed,self.protected))
+                or not 0<=self.closed<=self.filled<=self.intent.units
+                or not 0<=self.protected<=self.filled-self.closed
+                or type(self.halted) is not bool
+                or self.state not in ("pending","rejected","open_unprotected","protected","closing","unknown","closed")):
+            raise ValueError("invalid exposure state")
+        if self.state=="protected" and (self.protected!=self.open_units or not self.stop_id or self.open_units<=0):
+            raise ValueError("invalid protected state")
+        if self.stop_id is not None:
+            identifier(self.stop_id)
 
     @property
     def open_units(self):
@@ -57,9 +79,10 @@ def reduce_event(state, event):
             raise ValueError("overfill")
         return replace(state,filled=total,state="open_unprotected",halted=True)
     if kind=="protect" and state.state in ("open_unprotected","protected"):
-        if event.units!=state.open_units or state.open_units<=0:
+        if (event.units!=state.open_units or state.open_units<=0
+                or event.stop_distance_points!=state.intent.stop_points):
             raise ValueError("incomplete protection")
-        return replace(state,protected=event.units,state="protected")
+        return replace(state,protected=event.units,stop_id=event.stop_id,state="protected")
     if kind=="close_request" and state.state in ("open_unprotected","protected"):
         return replace(state,state="closing",halted=True)
     if kind=="close_fill" and state.state=="closing":
@@ -67,6 +90,6 @@ def reduce_event(state, event):
             raise ValueError("overclose")
         closed=state.closed+event.units
         # Zero known exposure is not proof of flatness: residual entry may exist.
-        return replace(state,closed=closed,protected=0,
+        return replace(state,closed=closed,protected=0,stop_id=None,
                        state="unknown" if closed==state.filled else "closing",halted=True)
     raise ValueError("illegal lifecycle transition")
