@@ -81,3 +81,48 @@ class MonitoringStoreTests(unittest.TestCase):
     def test_policy_mismatch(self):
         other=replace(self.config,policy=replace(self.config.policy,max_age_ms=1000))
         self.assertEqual(assess_recovery(self.root,other).status,"unavailable_or_invalid")
+
+
+    def test_cost_thresholds(self):
+        from autotrader.monitoring_cost_window import assess_window
+        for value,status in ((".399999","coverage_unproven"),(".4","cost_breach"),(".400001","cost_breach")):
+            events=tuple(replace(e,observation=replace(e.observation,cost_usd=D(value)))
+                         for e in (self.cost(i,str(i)) for i in range(1,21)))
+            self.assertEqual(assess_window(self.config,events,T+20).status,status)
+        self.assertEqual(assess_window(self.config,(self.cost(1,"a"),),T+1).status,"insufficient_samples")
+
+    def test_atomic_rollback(self):
+        from unittest.mock import patch
+        from autotrader.monitoring_contract import MonitoringState
+        state,_=append(self.root,self.config,self.equity(1,100))
+        original=MonitoringState.canonical
+        def fail_on_new_state(obj):
+            if obj.event_count==2:
+                raise OSError("injected checkpoint encoding failure")
+            return original(obj)
+        with patch.object(MonitoringState,"canonical",fail_on_new_state):
+            with self.assertRaises(OSError):
+                append(self.root,self.config,self.equity(2,101))
+        self.assertEqual(recover(self.root,self.config)[0],state)
+        with sqlite3.connect(self.root/"monitoring.sqlite") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM monitoring_events").fetchone(),(1,))
+
+    def test_independent_process_recovery(self):
+        import subprocess
+        import sys
+        state,_=append(self.root,self.config,self.equity(1,110))
+        script="""
+import sys
+from decimal import Decimal as D
+from autotrader.monitoring_contract import MonitoringConfig
+from autotrader.monitoring_store import recover
+from autotrader.risk_gate import Policy
+from autotrader.stand_down_baselines import EquityBaseline, CostBaseline, DAY_MS
+H="a"*64
+config=MonitoringConfig(Policy(),EquityBaseline("fixture",DAY_MS,D(100),D(100),DAY_MS,H),
+    CostBaseline("fixture",H,D(".0002"),20,0,DAY_MS-1,DAY_MS,H))
+state,status=recover(sys.argv[1],config)
+print(status,state.sha256)
+"""
+        result=subprocess.run([sys.executable,"-c",script,str(self.root)],capture_output=True,text=True,timeout=20,check=True)
+        self.assertEqual(result.stdout.strip(),"recovered_halted "+state.sha256)
