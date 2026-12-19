@@ -50,3 +50,21 @@ class IntegratedSafetyTests(unittest.TestCase):
             self.assertFalse(result.trading_authorized)
             self.assertEqual(halt_status(root),"persistent_halt")
             self.assertFalse((Path(root)/"integrated-safety.json").exists())
+
+    def test_journal_binding_and_failure(self):
+        from autotrader.safety_journal import recover
+        now=Clock("12345678-1234-1234-1234-123456789abc",1000,1000)
+        with tempfile.TemporaryDirectory() as root:
+            record_safety(root,None,now,None,None)
+            path=Path(root)/"integrated-safety.json"
+            data=json.loads(path.read_text())
+            checkpoint=(data["journal_sequence"],data["journal_sha256"])
+            self.assertEqual(recover(root,expected_checkpoint=checkpoint),checkpoint)
+            original=path.read_bytes()
+            with patch("autotrader.safety_journal.append",side_effect=OSError("injected journal failure")):
+                result=record_safety(root,None,now,None,None)
+            self.assertEqual(result.failed_component,"persistence")
+            self.assertTrue(result.reconciliation_required)
+            self.assertFalse(result.trading_authorized)
+            self.assertEqual(path.read_bytes(),original)
+            self.assertEqual(halt_status(root),"persistent_halt")
