@@ -79,3 +79,33 @@ class SupervisorPersistenceTests(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 record_fault(self.root,self.now,Health(False,("timeout",),True))
         self.assertEqual(halt_status(self.root),"persistent_halt")
+
+    def test_strict_json(self):
+        path=self.root/"data"
+        for raw in (b'{"a":1,"a":2}',b'{"a":NaN}',b'{"a":Infinity}',b"["*2000+b"]"*2000):
+            with self.subTest(raw=raw[:20]):
+                path.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    read_bounded(path)
+
+    def test_public_fault_directory(self):
+        self.root.chmod(0o755)
+        with self.assertRaises(ValueError):
+            record_fault(self.root,self.now,Health(False,("timeout",),True))
+
+    def test_fault_database_symlink(self):
+        target=self.root/"target"
+        target.write_bytes(b"preserve")
+        (self.root/"faults.sqlite").symlink_to(target)
+        with self.assertRaises(OSError):
+            record_fault(self.root,self.now,Health(False,("timeout",),True))
+        self.assertEqual(target.read_bytes(),b"preserve")
+
+    def test_unexpected_fault_schema(self):
+        path=self.root/"faults.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE faults(seq INTEGER PRIMARY KEY)")
+            db.commit()
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            record_fault(self.root,self.now,Health(False,("timeout",),True))
