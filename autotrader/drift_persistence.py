@@ -4,15 +4,37 @@ from decimal import Decimal
 import json
 import os
 import stat
+import hashlib
+import tempfile
 from pathlib import Path
 from .drift_detector import Reference, ReturnObservation, DriftState, advance
-from .drift_registry import write_once
+from .drift_registry import encode
 from .processing_lock import lock
 from .supervisor_interlock import persist_halt, halt_status
 from .monitoring_decode import _pairs, _constant
 
 def record(value):
     return {k:str(v) if type(v) is Decimal else v for k,v in asdict(value).items()}
+
+def publish_record(root,name,value):
+    """Publish complete bytes without replacing an existing record."""
+    data=encode(value)
+    if not 1<=len(data)<=8192:
+        raise ValueError("invalid record length")
+    fd,temp=tempfile.mkstemp(prefix=".drift-stage-",dir=root)
+    try:
+        with os.fdopen(fd,"wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(temp,root/name,follow_symlinks=False)
+        directory_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.unlink(temp)
 
 def read(root,name):
     fd=os.open(root/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -40,7 +62,7 @@ def initialize(directory,reference):
     root=private_root(root)
     with lock(root/"drift-journal-owner"):
         persist_halt(root,"offline_drift_initialization")
-        write_once(root,"reference.json",record(reference))
+        publish_record(root,"reference.json",record(reference))
     return DriftState(reference)
 
 def _replay(root,reference):
@@ -56,12 +78,16 @@ def _replay(root,reference):
                 raise ValueError("journal capacity exceeded")
     state=DriftState(reference)
     last_now=-1
+    previous_sha=hashlib.sha256(encode(record(reference))).hexdigest()
     for index,name in enumerate(sorted(names),1):
         if name!=f"return-{index:05d}.json":
             raise ValueError("journal gap")
         item=read(root,name)
-        if type(item) is not dict or set(item)!={"observation","now_ms","first_alarm"}:
+        if type(item) is not dict or set(item)!={"observation","now_ms","first_alarm","previous_sha256"}:
             raise ValueError("invalid journal envelope")
+        if item["previous_sha256"]!=previous_sha:
+            raise ValueError("journal chain mismatch")
+        previous_sha=hashlib.sha256(encode(item)).hexdigest()
         fields=dict(item["observation"])
         fields["net_r"]=Decimal(fields["net_r"])
         obs=ReturnObservation(**fields)
@@ -71,7 +97,7 @@ def _replay(root,reference):
         if state.first_alarm!=item["first_alarm"]:
             raise ValueError("alarm replay mismatch")
         last_now=item["now_ms"]
-    return state,last_now
+    return state,last_now,previous_sha
 
 def recover(directory,reference):
     root=private_root(directory)
@@ -81,7 +107,7 @@ def recover(directory,reference):
 def append(directory,reference,observation,now_ms):
     root=private_root(directory)
     with lock(root/"drift-journal-owner"):
-        state,last_now=_replay(root,reference)
+        state,last_now,previous_sha=_replay(root,reference)
         if type(observation) is not ReturnObservation:
             raise ValueError("typed return required")
         for prior in state.observations:
@@ -92,6 +118,6 @@ def append(directory,reference,observation,now_ms):
         if now_ms<last_now:
             raise ValueError("assessment clock regression")
         updated=advance(state,observation,now_ms)
-        write_once(root,f"return-{len(updated.observations):05d}.json",
-                   {"observation":record(observation),"now_ms":now_ms,"first_alarm":updated.first_alarm})
+        publish_record(root,f"return-{len(updated.observations):05d}.json",
+                   {"observation":record(observation),"now_ms":now_ms,"first_alarm":updated.first_alarm,"previous_sha256":previous_sha})
         return updated,"appended"
