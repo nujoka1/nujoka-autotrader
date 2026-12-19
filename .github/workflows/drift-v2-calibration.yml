@@ -1,0 +1,66 @@
+name: Drift V2 calibration
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/drift-v2-calibration.yml'
+permissions:
+  contents: read
+jobs:
+  calibration:
+    if: github.event.pull_request.head.sha != '' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ed3a7e91836f238611c120b0f544388dbc3ea5a2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify regression and freeze evidence
+        env:
+          PYTHONHASHSEED: '0'
+        run: |
+          python -m unittest discover -s tests -p 'test_drift*.py'
+          python - <<'PY'
+          import hashlib, subprocess
+          from pathlib import Path
+          from autotrader.drift_protocol_v2 import manifest, encode
+          root=Path("drift-v2-evidence")
+          root.mkdir()
+          revision=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+          assert revision=="ed3a7e91836f238611c120b0f544388dbc3ea5a2"
+          data=encode(manifest())
+          (root/"manifest.json").write_bytes(data)
+          (root/"manifest.sha256").write_text(hashlib.sha256(data).hexdigest()+"\n")
+          (root/"revision.txt").write_text(revision+"\n")
+          PY
+      - name: Calibration only
+        env:
+          PYTHONHASHSEED: '0'
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from autotrader.drift_protocol_v2 import manifest, encode
+          from autotrader.drift_calibration_v2 import calibrate
+          root=Path("drift-v2-evidence")
+          before=(root/"manifest.json").read_bytes()
+          assert before==encode(manifest())
+          result=calibrate()
+          assert before==encode(manifest())
+          assert result["trading_authorized"] is False
+          result["manifest_sha256"]=hashlib.sha256(before).hexdigest()
+          (root/"calibration.json").write_bytes(encode(result))
+          print("selected_candidate:",result["selected_candidate"])
+          print("invalid:",result["invalid"])
+          print("rows:",len(result["rows"]))
+          for row in result["rows"]:
+              print(encode(row).decode())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drift-v2-calibration-evidence
+          path: drift-v2-evidence/
+          if-no-files-found: error
