@@ -114,7 +114,8 @@ def record_fixture_monitoring(directory,store,start,config,event,*,asof_ms):
     """Append typed monitoring evidence in an offline fixture context."""
     from .monitoring_contract import MonitoringConfig
     from .monitoring_event import MonitoringEvent
-    from .monitoring_store import append
+    from .monitoring_store import append,recover
+    from .cross_store_receipt import publish_monitoring
     if (type(store) is not FixtureStore or type(start) is not FixtureStart
             or start.intent is None or type(config) is not MonitoringConfig
             or type(event) is not MonitoringEvent or type(asof_ms) is not int
@@ -130,4 +131,18 @@ def record_fixture_monitoring(directory,store,start,config,event,*,asof_ms):
         store._verify_receipt(state)
         store._check_observation_clock(event.assessed_ms)
         store._verify_operations(state)
-    return append(directory,config,event)
+        checkpoint=store.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_operations").fetchone()[0]
+        prior,_=recover(directory,config)
+        result=[]
+        def append_verified():
+            state,status=append(directory,config,event)
+            recovered,recovery_status=recover(directory,config)
+            if recovered!=state or recovery_status!="recovered_halted":
+                raise ValueError("monitoring checkpoint verification failed")
+            result.append((state,status))
+            return recovered.sha256
+        publish_monitoring(directory,receipt_sha256=start.receipt_sha256,
+                           intent_id=start.intent.intent_id,config_sha256=config.sha256,
+                           event_payload=event.canonical(),prior_sha256=prior.sha256,
+                           operation_seq=checkpoint,append_verified=append_verified)
+        return result[0]
