@@ -1,0 +1,217 @@
+"""Isolated synthetic ledger extension; never open a legacy database."""
+import sqlite3
+import fcntl
+import os
+import stat
+import json
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+from pathlib import Path
+from .execution_intent import ExecutionIntent
+from .execution_events import Exposure, ExecutionEvent, reduce_event
+from .fixture_reconciliation import FlatObservation, assess_flat
+
+
+def encode(value):
+    return json.dumps(asdict(value),sort_keys=True,separators=(",",":"),allow_nan=False)
+
+
+class FixtureStore:
+    def __init__(self,path,*,recover=False):
+        p=Path(path).absolute()
+        if p.is_symlink():
+            raise ValueError("symlink database forbidden")
+        p=p.parent.resolve()/p.name
+        lock=p.with_name(p.name+".owner.lock")
+        self._owner_fd=os.open(lock,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(self._owner_fd).st_mode):
+                raise ValueError("invalid ownership lock")
+            fcntl.flock(self._owner_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            self._initialize(p,recover=recover)
+        except BaseException:
+            os.close(self._owner_fd)
+            raise
+
+    def _initialize(self,path,*,recover=False):
+        if type(recover) is not bool:
+            raise ValueError("invalid recovery flag")
+        if recover:
+            self._recover(path)
+            return
+        # Fresh dedicated database only in this increment; recovery is separate.
+        with Path(path).open("xb"):
+            pass
+        self.db=sqlite3.connect(path,isolation_level=None,timeout=5)
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            with self.transaction():
+                self.db.execute("PRAGMA user_version=2")
+                self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
+                self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
+                self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
+                self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
+                self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _recover(self,path):
+        p=Path(path)
+        if p.is_symlink() or not p.is_file():
+            raise ValueError("existing regular fixture database required")
+        self.db=sqlite3.connect(p.resolve().as_uri()+"?mode=rw",uri=True,
+                                isolation_level=None,timeout=5)
+        try:
+            self.db.execute("PRAGMA synchronous=FULL")
+            with self.transaction():
+                tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if self.db.execute("PRAGMA user_version").fetchone()!=(2,):
+                    raise ValueError("unsupported fixture schema version")
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation"}:
+                    raise ValueError("incompatible fixture schema")
+                if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+                    raise ValueError("database integrity failure")
+                self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+            # Halt is committed before attempting reconstruction.
+            with self.transaction():
+                saved=self.state()
+                rows=self.db.execute("SELECT seq,event_id,payload FROM fixture_events ORDER BY seq")
+                checkpoints={0:Exposure(saved.intent) if saved is not None else None}
+                if saved is None:
+                    if rows.fetchone() is not None:
+                        raise ValueError("events without intent")
+                    self._verify_reconciliation(checkpoints)
+                    return
+                replay=Exposure(saved.intent)
+                for seq,event_id,payload in rows:
+                    event=ExecutionEvent(**json.loads(payload))
+                    if event.event_id!=event_id or encode(event)!=payload:
+                        raise ValueError("event identity or encoding mismatch")
+                    replay=reduce_event(replay,event)
+                    checkpoints[seq]=replay
+                if replace(replay,halted=True)!=saved:
+                    raise ValueError("exposure replay mismatch")
+                self._verify_reconciliation(checkpoints)
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _verify_reconciliation(self,checkpoints):
+        for oid,payload,outcome,seq in self.db.execute(
+                "SELECT observation_id,payload,outcome,event_seq FROM fixture_reconciliation"):
+            data=json.loads(payload)
+            observation=FlatObservation(**data["observation"])
+            now=data["now_ms"]
+            canonical=json.dumps({"observation":asdict(observation),"now_ms":now},
+                                 sort_keys=True,separators=(",",":"),allow_nan=False)
+            if (oid!=observation.observation_id or canonical!=payload
+                    or type(now) is not int or seq not in checkpoints):
+                raise ValueError("invalid reconciliation record")
+            state=checkpoints[seq]
+            expected=assess_flat(state,observation,now) if state is not None else "missing_intent"
+            if expected!=outcome:
+                raise ValueError("reconciliation replay mismatch")
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    def begin(self,intent):
+        if type(intent) is not ExecutionIntent:
+            raise ValueError("typed intent required")
+        with self.transaction():
+            halted,state=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
+            if halted or state is not None:
+                raise ValueError("halted or intent already exists")
+            self.db.execute("UPDATE fixture_execution_v1 SET state=? WHERE id=1",(encode(Exposure(intent)),))
+
+    def state(self):
+        halted,raw=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
+        if raw is None:
+            return None
+        data=json.loads(raw)
+        data["intent"]=ExecutionIntent(**data["intent"])
+        return replace(Exposure(**data),halted=bool(halted) or data["halted"])
+
+    def apply(self,event):
+        if type(event) is not ExecutionEvent:
+            raise ValueError("typed event required")
+        payload=encode(event)
+        with self.transaction():
+            old=self.db.execute("SELECT payload FROM fixture_events WHERE event_id=?",(event.event_id,)).fetchone()
+            if old:
+                if old[0]==payload:
+                    return "duplicate"
+                self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",(payload,"conflict"))
+                return "conflict_halted"
+            try:
+                next_state=reduce_event(self.state(),event)
+            except ValueError:
+                self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",(payload,"invalid_transition"))
+                return "invalid_halted"
+            self.db.execute("INSERT INTO fixture_events(event_id,payload) VALUES(?,?)",(event.event_id,payload))
+            self.db.execute("UPDATE fixture_execution_v1 SET state=?,halted=MAX(halted,?) WHERE id=1",(encode(next_state),int(next_state.halted)))
+            return "applied"
+
+    def reconcile_flat(self,observation,now_ms):
+        if type(observation) is not FlatObservation or type(now_ms) is not int:
+            raise ValueError("typed reconciliation inputs required")
+        payload=json.dumps({"observation":asdict(observation),"now_ms":now_ms},
+                           sort_keys=True,separators=(",",":"),allow_nan=False)
+        with self.transaction():
+            self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+            old=self.db.execute("SELECT payload,outcome FROM fixture_reconciliation WHERE observation_id=?",
+                                (observation.observation_id,)).fetchone()
+            if old:
+                if old[0]!=payload:
+                    self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
+                                    (payload,"reconciliation_conflict"))
+                    return "conflict_halted"
+                return "duplicate"
+            state=self.state()
+            if state is None:
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
+                                (payload,"missing_intent"))
+                return "missing_intent"
+            outcome=assess_flat(state,observation,now_ms)
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            self.db.execute("INSERT INTO fixture_reconciliation VALUES(?,?,?,?)",
+                            (observation.observation_id,payload,outcome,seq))
+            # Assessment is audit evidence only. Never erase unresolved lifecycle.
+            return outcome
+
+    def confirmed_flat(self):
+        """Derived terminal assessment, not a mutation of the event history."""
+        with self.transaction():
+            state=self.state()
+            if state is None or state.open_units or state.state not in ("unknown","rejected","closed"):
+                return False
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            return self.db.execute(
+                "SELECT 1 FROM fixture_reconciliation WHERE event_seq=? AND outcome='synthetic_flat_consistent' LIMIT 1",
+                (seq,)).fetchone() is not None
+
+    def close(self):
+        if self._owner_fd is not None:
+            try:
+                self.db.close()
+            finally:
+                os.close(self._owner_fd)
+                self._owner_fd=None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self,*args):
+        self.close()
