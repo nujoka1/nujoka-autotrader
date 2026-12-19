@@ -111,3 +111,34 @@ class ChronologicalFixtureTests(unittest.TestCase):
             with FixtureStore(path,recover=True) as store:
                 self.assertEqual(store.state().filled,1)
                 self.assertTrue(store.state().halted)
+
+    def test_cross_stream_reconciliation_and_late_fill(self):
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence,reconcile_inventory
+        from autotrader.execution_events import ExecutionEvent
+        from autotrader.fixture_reconciliation import FlatObservation
+        from autotrader.gross_reconciliation import GrossObservation
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"fixture.db"
+            with FixtureStore(path) as store:
+                start=start_fixture(store,NOW,side=1,**inputs())
+                iid=start.intent.intent_id
+                unknown=ExecutionEvent("unknown",iid,"unknown")
+                apply_sequence(store,start,(AvailableEvent(NOW+10,unknown),),asof_ms=NOW+10)
+                gross=GrossObservation(FlatObservation("gross",iid,NOW+20,0,0,True),0,0,True)
+                self.assertEqual(reconcile_inventory(store,start,gross,available_ms=NOW+20,asof_ms=NOW+20),"synthetic_gross_flat_consistent")
+                self.assertTrue(store.fresh_gross_flat(NOW+20))
+                late=ExecutionEvent("late",iid,"fill",1)
+                with self.assertRaises(ValueError):
+                    apply_sequence(store,start,(AvailableEvent(NOW+15,late),),asof_ms=NOW+25)
+                self.assertEqual(store.state().filled,0)
+            with FixtureStore(path,recover=True) as store:
+                self.assertTrue(store.fresh_gross_flat(NOW+20))
+                apply_sequence(store,start,(AvailableEvent(NOW+30,late),),asof_ms=NOW+30)
+                self.assertFalse(store.fresh_gross_flat(NOW+30))
+                old=GrossObservation(FlatObservation("old",iid,NOW+25,0,0,True),0,0,True)
+                with self.assertRaises(ValueError):
+                    reconcile_inventory(store,start,old,available_ms=NOW+25,asof_ms=NOW+30)
+            with FixtureStore(path,recover=True) as store:
+                self.assertEqual(store.state().filled,1)
+                self.assertFalse(store.fresh_gross_flat(NOW+30))
+                self.assertTrue(store.state().halted)
