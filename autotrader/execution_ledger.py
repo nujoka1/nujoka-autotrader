@@ -29,6 +29,8 @@ class Ledger:
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute("PRAGMA foreign_keys=ON")
             with self.transaction():
+                if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_execution_v1'").fetchone():
+                    raise ValueError("versioned fixture ledger cannot be opened by legacy writer")
                 self.db.execute("CREATE TABLE IF NOT EXISTS control (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)))")
                 self.db.execute("INSERT OR IGNORE INTO control VALUES(1,1)")
                 self.db.execute("CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','unknown','simulated_open','cancelled','simulated_closed')))")
