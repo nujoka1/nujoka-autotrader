@@ -200,6 +200,7 @@ class ChronologicalFixtureTests(unittest.TestCase):
                 apply_sequence(store,start,(AvailableEvent(NOW+1,ExecutionEvent("fill",start.intent.intent_id,"fill",1)),),asof_ms=NOW+1)
                 result=assess_fixture_safety(root,store,start,now,args["snapshot"],args["risk_policy"])
                 self.assertIsNone(result.failed_component)
+                self.assertEqual(result.worker_reason,"supervisor_missing_or_stale")
                 self.assertTrue(result.reconciliation_required)
                 self.assertFalse(result.drift_qualified)
                 self.assertFalse(result.trading_authorized)
@@ -214,4 +215,4 @@ class ChronologicalFixtureTests(unittest.TestCase):
                 self.assertFalse(result.trading_authorized)
                 self.assertEqual(validate_snapshot(root)[0],2)
                 with self.assertRaises(ValueError):
-                    assess_fixture_safety(root,store,start,Clock(now.boot_id,NOW,NOW),args["snapshot"],args["risk_policy"])
+                    assess_fixture_safety(root,store,start,Clock(now.boot,NOW,NOW),args["snapshot"],args["risk_policy"])
