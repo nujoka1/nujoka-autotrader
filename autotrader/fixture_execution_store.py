@@ -165,6 +165,12 @@ class FixtureStore:
             if state is None or self.db.execute("SELECT 1 FROM fixture_rejections LIMIT 1").fetchone():
                 return False
             seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            # Net-only evidence cannot establish gross flatness, but contradictions veto it.
+            for payload,outcome in self.db.execute("SELECT payload,outcome FROM fixture_reconciliation WHERE event_seq=?",(seq,)):
+                data=json.loads(payload)
+                obs=FlatObservation(**data["observation"])
+                if outcome!="synthetic_flat_consistent" or assess_flat(state,obs,data["now_ms"])!=outcome:
+                    return False
             latest=None
             for payload,outcome in self.db.execute("SELECT payload,outcome FROM fixture_gross WHERE event_seq=? ORDER BY rowid",(seq,)):
                 data=json.loads(payload)
