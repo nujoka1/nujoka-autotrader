@@ -118,3 +118,48 @@ class FixtureExecutionTests(unittest.TestCase):
             s.db.execute("UPDATE fixture_execution_v1 SET state=?",(json.dumps(data),))
         with self.assertRaises(ValueError):
             FixtureStore(self.path,recover=True)
+
+    def test_schema_version(self):
+        with FixtureStore(self.path) as s:
+            s.db.execute("PRAGMA user_version=1")
+        with self.assertRaises(ValueError):
+            FixtureStore(self.path,recover=True)
+
+    def test_corrupted_event(self):
+        with FixtureStore(self.path) as s:
+            s.begin(self.intent)
+            s.apply(self.event("a","fill",400))
+            s.db.execute("UPDATE fixture_events SET event_id='different'")
+        with self.assertRaises(ValueError):
+            FixtureStore(self.path,recover=True)
+
+    def test_reconciliation_conflict(self):
+        with FixtureStore(self.path) as s:
+            s.begin(self.intent)
+            s.apply(self.event("a","unknown"))
+            obs=self.observation()
+            self.assertEqual(s.reconcile_flat(obs,1000),"synthetic_flat_consistent")
+            self.assertEqual(s.reconcile_flat(obs,1000),"duplicate")
+            self.assertEqual(s.reconcile_flat(self.observation(pending_orders=1),1000),"conflict_halted")
+            self.assertTrue(s.state().halted)
+
+    def test_pre_intent_observation(self):
+        with FixtureStore(self.path) as s:
+            self.assertEqual(s.reconcile_flat(self.observation(),1000),"missing_intent")
+            with self.assertRaises(ValueError):
+                s.begin(self.intent)
+        with FixtureStore(self.path,recover=True) as s:
+            self.assertIsNone(s.state())
+
+    def test_cross_process_ownership(self):
+        import subprocess
+        import sys
+        code="from autotrader.fixture_execution_store import FixtureStore; import sys; FixtureStore(sys.argv[1],recover=True)"
+        with FixtureStore(self.path):
+            result=subprocess.run([sys.executable,"-c",code,str(self.path)],
+                                  capture_output=True,text=True,timeout=10)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("BlockingIOError",result.stderr)
+        result=subprocess.run([sys.executable,"-c",code,str(self.path)],
+                              capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
