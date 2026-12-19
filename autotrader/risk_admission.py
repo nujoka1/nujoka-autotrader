@@ -13,6 +13,7 @@ class ResearchAdmission:
     candidate_id: str | None
     asof_ms: int
     risk: Decision
+    research_decision: ResearchDecision | None = None
 
     @property
     def trading_authorized(self):
@@ -85,5 +86,6 @@ def admit_fixture(asof_ms, *, conditions, sessions, calendar, evidence,
                          if item.available_at <= now and item.candidate_id == candidate_id)
         if len(eligible) == 1:
             selected = eligible[0]
-    return _assess_research_decision(decision, snapshot, risk_policy,
+    result = _assess_research_decision(decision, snapshot, risk_policy,
                                      contract=contract, evidence=selected, quote=quote)
+    return ResearchAdmission(result.candidate_id, result.asof_ms, result.risk, decision)
