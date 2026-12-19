@@ -20,8 +20,12 @@ class SafetyAssessment:
         return False
 
 def assess_safety(directory,store,now,snapshot,policy):
-    worker=assess_worker(directory,now,snapshot,policy)
-    recovery=assess_recovery(directory,store,now)
-    drift=assess_drift()
-    return SafetyAssessment(worker.reason,recovery.status,
-                            recovery.reconciliation_required,drift.qualified)
+    try:
+        worker=assess_worker(directory,now,snapshot,policy)
+        recovery=assess_recovery(directory,store,now)
+        drift=assess_drift()
+        return SafetyAssessment(worker.reason,recovery.status,
+                                recovery.reconciliation_required,drift.qualified)
+    except Exception:
+        # Diagnostic boundary only: never convert a component failure into release.
+        return SafetyAssessment("component_failure","assessment_unavailable",True,False)
