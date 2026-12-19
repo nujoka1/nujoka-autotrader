@@ -142,3 +142,45 @@ class ChronologicalFixtureTests(unittest.TestCase):
                 self.assertEqual(store.state().filled,1)
                 self.assertFalse(store.fresh_gross_flat(NOW+30))
                 self.assertTrue(store.state().halted)
+
+    def test_unified_operation_corruption(self):
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence,reconcile_inventory
+        from autotrader.execution_events import ExecutionEvent
+        from autotrader.fixture_reconciliation import FlatObservation
+        from autotrader.gross_reconciliation import GrossObservation
+        for sql in ("DELETE FROM fixture_operations WHERE seq=2",
+                    "UPDATE fixture_operations SET event_seq=0 WHERE seq=2",
+                    "UPDATE fixture_operations SET outcome='duplicate' WHERE seq=2",
+                    "UPDATE fixture_operations SET available_ms=0 WHERE seq=2"):
+            with self.subTest(sql=sql), tempfile.TemporaryDirectory() as root:
+                path=Path(root)/"fixture.db"
+                with FixtureStore(path) as store:
+                    start=start_fixture(store,NOW,side=1,**inputs())
+                    iid=start.intent.intent_id
+                    apply_sequence(store,start,(AvailableEvent(NOW+1,ExecutionEvent("unknown",iid,"unknown")),),asof_ms=NOW+1)
+                    gross=GrossObservation(FlatObservation("gross",iid,NOW+1,0,0,True),0,0,True)
+                    reconcile_inventory(store,start,gross,available_ms=NOW+1,asof_ms=NOW+1)
+                    self.assertEqual(store.db.execute("SELECT seq,kind FROM fixture_operations ORDER BY seq").fetchall(),[(1,"execution"),(2,"gross")])
+                    store.db.execute(sql)
+                with self.assertRaises(ValueError):
+                    FixtureStore(path,recover=True)
+
+    def test_unified_operation_atomic_rollback(self):
+        import sqlite3
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence
+        from autotrader.execution_events import ExecutionEvent
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"fixture.db"
+            with FixtureStore(path) as store:
+                start=start_fixture(store,NOW,side=1,**inputs())
+                store.db.execute("CREATE TRIGGER abort_operation BEFORE INSERT ON fixture_operations BEGIN SELECT RAISE(ABORT,'fixture fault'); END")
+                event=ExecutionEvent("fill",start.intent.intent_id,"fill",1)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    apply_sequence(store,start,(AvailableEvent(NOW+1,event),),asof_ms=NOW+1)
+                self.assertEqual(store.state().filled,0)
+                for table in ("fixture_events","fixture_availability","fixture_operations"):
+                    self.assertEqual(store.db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0],0)
+                store.db.execute("DROP TRIGGER abort_operation")
+            with FixtureStore(path,recover=True) as store:
+                self.assertEqual(store.state().filled,0)
+                self.assertTrue(store.state().halted)
