@@ -73,3 +73,21 @@ def apply_sequence(store,start,events,*,asof_ms):
             raise ValueError("invalid chronological event")
         previous=item.available_ms
     return tuple((item.available_ms,item.event.event_id,store.apply(item.event,available_ms=item.available_ms)) for item in events)
+
+def reconcile_inventory(store,start,inventory,*,available_ms,asof_ms):
+    """Apply complete or incomplete synthetic gross evidence; never authorize recovery."""
+    from .gross_reconciliation import GrossObservation
+    if (type(store) is not FixtureStore or type(start) is not FixtureStart
+            or start.intent is None or type(inventory) is not GrossObservation
+            or type(available_ms) is not int or type(asof_ms) is not int
+            or not 0<=inventory.observation.observed_ms<=available_ms<=asof_ms
+            or inventory.observation.intent_id!=start.intent.intent_id):
+        raise ValueError("invalid chronological inventory")
+    state=store.state()
+    if state is None or state.intent!=start.intent:
+        raise ValueError("intent mismatch")
+    row=store.db.execute("SELECT sha256 FROM fixture_receipt WHERE id=1").fetchone()
+    if row is None or row[0]!=start.receipt_sha256:
+        raise ValueError("missing admission evidence")
+    store._verify_receipt(state)
+    return store.reconcile_gross(inventory,available_ms)
