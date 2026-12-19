@@ -29,7 +29,12 @@ class SupervisorProcessTests(unittest.TestCase):
                 proc.kill()
                 proc.communicate(timeout=5)
                 stamp=Clock(**read_bounded(root/"health.json")["clock"])
-                later=Clock(stamp.boot,stamp.monotonic_ms+5000,stamp.utc_ms+5000)
+                deadline=time.monotonic()+7
+                while read_clock().monotonic_ms-stamp.monotonic_ms<5000:
+                    self.assertLess(time.monotonic(),deadline)
+                    time.sleep(.05)
+                later=read_clock()
+                self.assertGreaterEqual(later.monotonic_ms-stamp.monotonic_ms,5000)
                 self.assertFalse(publication_fresh(root/"health.json",later))
                 result=assess_worker(root,later,None,Policy())
                 self.assertEqual(result.reason,"supervisor_missing_or_stale")
