@@ -9,6 +9,7 @@ from pathlib import Path
 from .processing_lock import lock
 from .supervisor_health import Clock, Heartbeat, assess
 from .supervisor_runtime import read_clock, publish
+from .supervisor_faults import record_fault
 
 
 def read_bounded(path):
@@ -62,12 +63,14 @@ def monitor(directory, *, cycles=60, interval_ms=250):
                 observation=None
             # Re-reading an unchanged heartbeat is not a new sequence.
             health=assess(now,observation,None if observation==previous else previous)
+            if not health.healthy:
+                persist_halt(directory,health.reasons[0])
+                record_fault(directory,now,health)
             publish(directory/"health.json",{
                 "protocol":"supervisor_fixture_v1","clock":asdict(now),
                 "health":asdict(health),"halted":True,"trading_authorized":False,
             })
             if not health.healthy:
-                persist_halt(directory,health.reasons[0])
                 return 1
             previous=observation
             if index+1<cycles:
