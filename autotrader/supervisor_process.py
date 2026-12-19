@@ -20,6 +20,26 @@ def read_bounded(path):
         raw=stream.read(8193)
     if len(raw)>8192:
         raise ValueError("oversized record")
+    # Bound structural nesting before decoding, independently of interpreter limits.
+    depth=0
+    quoted=False
+    escaped=False
+    for byte in raw:
+        if quoted:
+            if escaped:
+                escaped=False
+            elif byte==92:
+                escaped=True
+            elif byte==34:
+                quoted=False
+        elif byte==34:
+            quoted=True
+        elif byte in (91,123):
+            depth+=1
+            if depth>16:
+                raise ValueError("excessive JSON nesting")
+        elif byte in (93,125):
+            depth-=1
     def unique(pairs):
         result={}
         for key,value in pairs:
