@@ -101,7 +101,16 @@ def _replay(directory, config, event=None):
                         raise ValueError("assessment clock regression")
                     prior=previous.get(item.stream)
                     if item.stream=="equity":
-                        state,_=advance_equity(config,state,item.observation,item.assessed_ms,previous=prior)
+                        from .stand_down_baselines import DAY_MS
+                        from .monitoring_rollover import RolloverEvidence, advance_rollover
+                        from .stand_down_equity import assess_equity
+                        if item.observation.stamp.observed_ms>=state.baseline.day_start_ms+DAY_MS:
+                            state=advance_rollover(config,state,RolloverEvidence(item.observation,item.assessed_ms),previous=prior)
+                            assessment=assess_equity(item.observation,state.baseline,item.assessed_ms,config.policy,previous=prior)
+                            if assessment.status not in ("within_limits","breached"):
+                                raise ValueError("inconclusive rollover assessment")
+                        else:
+                            state,_=advance_equity(config,state,item.observation,item.assessed_ms,previous=prior)
                     else:
                         if item.execution_id in seen:
                             raise ValueError("execution identity reused")
