@@ -137,12 +137,22 @@ class FixtureStore:
         return json.dumps({"inventory":asdict(inventory),"now_ms":now_ms},
                           sort_keys=True,separators=(",",":"),allow_nan=False)
 
+    def _check_observation_clock(self,now_ms):
+        receipt=self.db.execute("SELECT payload FROM fixture_receipt WHERE id=1").fetchone()
+        if receipt is None:
+            return
+        admission=json.loads(receipt[0])["admission"]["asof_ms"]
+        last=self.db.execute("SELECT MAX(stamp) FROM (SELECT available_ms AS stamp FROM fixture_availability UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_gross UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_reconciliation)").fetchone()[0]
+        if now_ms<admission or (last is not None and now_ms<last):
+            raise ValueError("reconciliation availability regression")
+
     def reconcile_gross(self,inventory,now_ms):
         if type(inventory) is not GrossObservation or type(now_ms) is not int:
             raise ValueError("typed gross reconciliation required")
         payload=self._gross_payload(inventory,now_ms)
         oid=inventory.observation.observation_id
         with self.transaction():
+            self._check_observation_clock(now_ms)
             self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
             old=self.db.execute("SELECT payload FROM fixture_gross WHERE observation_id=?",(oid,)).fetchone()
             if old and old[0]==payload:
@@ -283,7 +293,7 @@ class FixtureStore:
             if available_ms is not None:
                 if type(available_ms) is not int or available_ms<0:
                     raise ValueError("invalid availability")
-                last=self.db.execute("SELECT MAX(available_ms) FROM fixture_availability").fetchone()[0]
+                last=self.db.execute("SELECT MAX(stamp) FROM (SELECT available_ms AS stamp FROM fixture_availability UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_gross UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_reconciliation)").fetchone()[0]
                 if last is not None and available_ms<last:
                     raise ValueError("availability regression")
                 prior=self.db.execute("SELECT available_ms,payload FROM fixture_availability WHERE event_id=? ORDER BY seq LIMIT 1",(event.event_id,)).fetchone()
@@ -316,6 +326,7 @@ class FixtureStore:
         payload=json.dumps({"observation":asdict(observation),"now_ms":now_ms},
                            sort_keys=True,separators=(",",":"),allow_nan=False)
         with self.transaction():
+            self._check_observation_clock(now_ms)
             self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
             old=self.db.execute("SELECT payload,outcome FROM fixture_reconciliation WHERE observation_id=?",
                                 (observation.observation_id,)).fetchone()
