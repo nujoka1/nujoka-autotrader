@@ -48,12 +48,13 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=5")
+                self.db.execute("PRAGMA user_version=6")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
                 self.db.execute("CREATE TABLE fixture_gross (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
+                self.db.execute("CREATE TABLE fixture_receipt (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL, sha256 TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
         except BaseException:
             self.db.close()
@@ -69,9 +70,9 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(5,):
+                if self.db.execute("PRAGMA user_version").fetchone()!=(6,):
                     raise ValueError("unsupported fixture schema version")
-                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross"}:
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("database integrity failure")
@@ -79,6 +80,7 @@ class FixtureStore:
             # Halt is committed before attempting reconstruction.
             with self.transaction():
                 saved=self.state()
+                self._verify_receipt(saved)
                 rows=self.db.execute("SELECT seq,event_id,payload FROM fixture_events ORDER BY seq")
                 checkpoints={0:Exposure(saved.intent) if saved is not None else None}
                 if saved is None:
@@ -184,13 +186,26 @@ class FixtureStore:
                 self.db.execute("ROLLBACK")
             raise
 
-    def begin(self,intent):
+    def _verify_receipt(self,state):
+        from .risk_receipt import RiskReceipt
+        from .execution_intent import from_receipt
+        row=self.db.execute("SELECT payload,sha256 FROM fixture_receipt WHERE id=1").fetchone()
+        if row is not None:
+            if state is None or from_receipt(RiskReceipt(*row),side=state.intent.side)!=state.intent:
+                raise ValueError("receipt intent mismatch")
+
+    def begin(self,intent,*,receipt=None):
         if type(intent) is not ExecutionIntent:
             raise ValueError("typed intent required")
         with self.transaction():
             halted,state=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
             if halted or state is not None:
                 raise ValueError("halted or intent already exists")
+            if receipt is not None:
+                from .execution_intent import from_receipt
+                if from_receipt(receipt,side=intent.side)!=intent:
+                    raise ValueError("receipt intent mismatch")
+                self.db.execute("INSERT INTO fixture_receipt VALUES(1,?,?)",(receipt.payload,receipt.sha256))
             self.db.execute("UPDATE fixture_execution_v1 SET state=? WHERE id=1",(encode(Exposure(intent)),))
 
     def state(self):
