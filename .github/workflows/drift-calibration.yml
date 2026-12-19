@@ -1,0 +1,40 @@
+name: Drift synthetic calibration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  calibration:
+    if: false # V1 closed: retain original evidence, prohibit automatic reruns
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run registered calibration only
+        env:
+          PYTHONHASHSEED: '0'
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+          from autotrader.drift_simulation import manifest
+          from autotrader.drift_calibration import calibrate
+          from autotrader.drift_registry import validate_calibration
+          root = Path("drift-evidence")
+          root.mkdir(exist_ok=False)
+          (root / "manifest.json").write_text(json.dumps(manifest(), sort_keys=True))
+          (root / "revision.txt").write_text(subprocess.check_output(["git","rev-parse","HEAD"],text=True))
+          result = calibrate()
+          validate_calibration(result)
+          (root / "calibration.json").write_text(json.dumps(result,sort_keys=True,indent=2))
+          print(json.dumps(result,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drift-calibration-evidence
+          path: drift-evidence/
+          if-no-files-found: error
