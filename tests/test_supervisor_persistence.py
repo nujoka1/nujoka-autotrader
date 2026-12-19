@@ -109,3 +109,20 @@ class SupervisorPersistenceTests(unittest.TestCase):
         path.chmod(0o600)
         with self.assertRaises(ValueError):
             record_fault(self.root,self.now,Health(False,("timeout",),True))
+
+    def test_nesting_limit(self):
+        path=self.root/"data"
+        path.write_bytes(b"["*16+b"0"+b"]"*16)
+        expected=0
+        for _ in range(16):
+            expected=[expected]
+        self.assertEqual(read_bounded(path),expected)
+        path.write_bytes(b"["*17+b"0"+b"]"*17)
+        with self.assertRaises(ValueError):
+            read_bounded(path)
+
+    def test_quoted_brackets_and_escapes(self):
+        path=self.root/"data"
+        payload={"value":'['*100+'"'+'\\'+'{'*100}
+        publish(path,payload)
+        self.assertEqual(read_bounded(path),payload)
