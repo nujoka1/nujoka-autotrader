@@ -49,12 +49,18 @@ def _replay(root):
         head=row["sha256"]
     return len(paths),head,previous
 
-def recover(directory):
+def recover(directory, *, expected_checkpoint=None):
     root=Path(directory)/"safety-journal"
     if not root.is_dir() or root.is_symlink():
         raise ValueError("missing journal")
     with lock(root/"owner"):
         count,head,_=_replay(root)
+        if expected_checkpoint is not None:
+            if (type(expected_checkpoint) is not tuple or len(expected_checkpoint)!=2
+                    or type(expected_checkpoint[0]) is not int
+                    or type(expected_checkpoint[1]) is not str
+                    or expected_checkpoint!=(count,head)):
+                raise ValueError("external checkpoint mismatch")
         return count,head
 
 def append(directory,clock,assessment):
