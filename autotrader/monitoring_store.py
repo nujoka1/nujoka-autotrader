@@ -8,6 +8,23 @@ from .processing_lock import lock
 from .monitoring_contract import MonitoringConfig, MonitoringState
 from .supervisor_interlock import persist_halt
 
+SCHEMA = (
+    """CREATE TABLE monitoring_control (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    config BLOB NOT NULL, config_sha256 TEXT NOT NULL,
+                    state BLOB NOT NULL, state_sha256 TEXT NOT NULL)""",
+    """CREATE TABLE monitoring_events (
+                    ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 10000),
+                    stream TEXT NOT NULL CHECK(stream IN ('equity','cost')),
+                    sequence INTEGER NOT NULL CHECK(sequence>=0),
+                    execution_id TEXT UNIQUE,
+                    payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 8192),
+                    assessment BLOB NOT NULL CHECK(length(assessment) BETWEEN 1 AND 8192),
+                    UNIQUE(stream,sequence),
+                    CHECK((stream='equity' AND execution_id IS NULL) OR
+                          (stream='cost' AND execution_id IS NOT NULL)))""",
+)
+
 @contextmanager
 def transaction(db):
     db.execute("BEGIN IMMEDIATE")
@@ -37,20 +54,8 @@ def initialize(directory, config):
             db.execute("PRAGMA journal_mode=DELETE")
             with transaction(db):
                 db.execute("PRAGMA user_version=2")
-                db.execute("""CREATE TABLE monitoring_control (
-                    id INTEGER PRIMARY KEY CHECK(id=1),
-                    config BLOB NOT NULL, config_sha256 TEXT NOT NULL,
-                    state BLOB NOT NULL, state_sha256 TEXT NOT NULL)""")
-                db.execute("""CREATE TABLE monitoring_events (
-                    ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 10000),
-                    stream TEXT NOT NULL CHECK(stream IN ('equity','cost')),
-                    sequence INTEGER NOT NULL CHECK(sequence>=0),
-                    execution_id TEXT UNIQUE,
-                    payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 8192),
-                    assessment BLOB NOT NULL CHECK(length(assessment) BETWEEN 1 AND 8192),
-                    UNIQUE(stream,sequence),
-                    CHECK((stream='equity' AND execution_id IS NULL) OR
-                          (stream='cost' AND execution_id IS NOT NULL)))""")
+                db.execute(SCHEMA[0])
+                db.execute(SCHEMA[1])
                 state=MonitoringState.initial(config)
                 db.execute("INSERT INTO monitoring_control VALUES(1,?,?,?,?)",
                            (config.canonical(),config.sha256,state.canonical(),state.sha256))
@@ -82,7 +87,7 @@ def _replay(directory, config, event=None):
             with transaction(db):
                 if db.execute("PRAGMA user_version").fetchone()!=(2,) or db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("invalid monitoring database")
-                if db.execute("SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()!=[("table","monitoring_control"),("table","monitoring_events")]:
+                if db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()!=[("table","monitoring_control",SCHEMA[0]),("table","monitoring_events",SCHEMA[1])]:
                     raise ValueError("unexpected schema objects")
                 rows=db.execute("SELECT id,config,config_sha256,state,state_sha256 FROM monitoring_control LIMIT 2").fetchall()
                 if len(rows)!=1 or rows[0][:3]!=(1,config.canonical(),config.sha256):
