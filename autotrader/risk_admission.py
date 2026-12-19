@@ -44,6 +44,13 @@ def assess_research_decision(decision, snapshot, policy):
     if (type(snapshot.bid) is not Decimal or type(snapshot.ask) is not Decimal
             or not snapshot.bid.is_finite() or not snapshot.ask.is_finite()):
         return deny("invalid_quote")
+    quote = context.conditions.quote
+    if (quote is None
+            or snapshot.bid != Decimal(quote.bid_points)/100000
+            or snapshot.ask != Decimal(quote.ask_points)/100000
+            or type(snapshot.quote_ms) is not int
+            or snapshot.quote_ms != min(quote.bid_ms, quote.ask_ms)):
+        return deny("quote_identity_mismatch")
     if (snapshot.ask-snapshot.bid)*100000 != context.conditions.spread_points:
         return deny("spread_context_mismatch")
     # Until candidate-specific stops and quote/account provenance are bound,
