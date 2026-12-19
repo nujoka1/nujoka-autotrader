@@ -48,12 +48,13 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=7")
+                self.db.execute("PRAGMA user_version=8")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT, receipt_required INTEGER NOT NULL CHECK(receipt_required IN (0,1)))")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL,0)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
                 self.db.execute("CREATE TABLE fixture_gross (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
+                self.db.execute("CREATE TABLE fixture_availability (seq INTEGER PRIMARY KEY, available_ms INTEGER NOT NULL, event_id TEXT NOT NULL, payload TEXT NOT NULL, outcome TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_receipt (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL, sha256 TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
         except BaseException:
@@ -70,9 +71,9 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(7,):
+                if self.db.execute("PRAGMA user_version").fetchone()!=(8,):
                     raise ValueError("unsupported fixture schema version")
-                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt"}:
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt","fixture_availability"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("database integrity failure")
@@ -219,27 +220,40 @@ class FixtureStore:
         data["intent"]=ExecutionIntent(**data["intent"])
         return replace(Exposure(**data),halted=bool(halted) or data["halted"])
 
-    def apply(self,event):
+    def apply(self,event,*,available_ms=None):
         if type(event) is not ExecutionEvent:
             raise ValueError("typed event required")
         payload=encode(event)
         with self.transaction():
+            if available_ms is not None:
+                if type(available_ms) is not int or available_ms<0:
+                    raise ValueError("invalid availability")
+                last=self.db.execute("SELECT MAX(available_ms) FROM fixture_availability").fetchone()[0]
+                if last is not None and available_ms<last:
+                    raise ValueError("availability regression")
+                prior=self.db.execute("SELECT available_ms,payload FROM fixture_availability WHERE event_id=? ORDER BY seq LIMIT 1",(event.event_id,)).fetchone()
+                if prior is not None and prior[1]==payload and prior[0]!=available_ms:
+                    raise ValueError("duplicate availability mismatch")
+            def finish(outcome):
+                if available_ms is not None:
+                    self.db.execute("INSERT INTO fixture_availability(available_ms,event_id,payload,outcome) VALUES(?,?,?,?)",(available_ms,event.event_id,payload,outcome))
+                return outcome
             old=self.db.execute("SELECT payload FROM fixture_events WHERE event_id=?",(event.event_id,)).fetchone()
             if old:
                 if old[0]==payload:
-                    return "duplicate"
+                    return finish("duplicate")
                 self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
                 self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",(payload,"conflict"))
-                return "conflict_halted"
+                return finish("conflict_halted")
             try:
                 next_state=reduce_event(self.state(),event)
             except ValueError:
                 self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
                 self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",(payload,"invalid_transition"))
-                return "invalid_halted"
+                return finish("invalid_halted")
             self.db.execute("INSERT INTO fixture_events(event_id,payload) VALUES(?,?)",(event.event_id,payload))
             self.db.execute("UPDATE fixture_execution_v1 SET state=?,halted=MAX(halted,?) WHERE id=1",(encode(next_state),int(next_state.halted)))
-            return "applied"
+            return finish("applied")
 
     def reconcile_flat(self,observation,now_ms):
         if type(observation) is not FlatObservation or type(now_ms) is not int:
