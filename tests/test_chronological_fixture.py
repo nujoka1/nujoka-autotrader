@@ -59,3 +59,55 @@ class ChronologicalFixtureTests(unittest.TestCase):
                     start_fixture(store,NOW,side=1,**inputs())
                 self.assertIsNone(store.state())
                 self.assertEqual(store.db.execute("SELECT count(*) FROM fixture_receipt").fetchone()[0],0)
+
+    def test_chronological_restart_and_regression(self):
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence
+        from autotrader.execution_events import ExecutionEvent
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"fixture.db"
+            with FixtureStore(path) as store:
+                start=start_fixture(store,NOW,side=1,**inputs())
+                event=ExecutionEvent("fill",start.intent.intent_id,"fill",1)
+                self.assertEqual(apply_sequence(store,start,(AvailableEvent(NOW+2,event),),asof_ms=NOW+2),
+                                 ((NOW+2,"fill","applied"),))
+                self.assertEqual(apply_sequence(store,start,(AvailableEvent(NOW+2,event),),asof_ms=NOW+2)[0][2],"duplicate")
+            with FixtureStore(path,recover=True) as store:
+                self.assertEqual(store.state().filled,1)
+                self.assertTrue(store.state().halted)
+                late=ExecutionEvent("late",start.intent.intent_id,"fill",1)
+                with self.assertRaises(ValueError):
+                    apply_sequence(store,start,(AvailableEvent(NOW+1,late),),asof_ms=NOW+3)
+                with self.assertRaises(ValueError):
+                    apply_sequence(store,start,(AvailableEvent(NOW+4,late),),asof_ms=NOW+3)
+                with self.assertRaises(ValueError):
+                    store.apply(late)
+                self.assertEqual(store.state().filled,1)
+    def test_availability_corruption(self):
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence
+        from autotrader.execution_events import ExecutionEvent
+        for sql in ("DELETE FROM fixture_availability",
+                    "UPDATE fixture_availability SET outcome='duplicate'",
+                    "UPDATE fixture_availability SET available_ms=0"):
+            with self.subTest(sql=sql), tempfile.TemporaryDirectory() as root:
+                path=Path(root)/"fixture.db"
+                with FixtureStore(path) as store:
+                    start=start_fixture(store,NOW,side=1,**inputs())
+                    event=ExecutionEvent("fill",start.intent.intent_id,"fill",1)
+                    apply_sequence(store,start,(AvailableEvent(NOW+1,event),),asof_ms=NOW+1)
+                    store.db.execute(sql)
+                with self.assertRaises(ValueError):
+                    FixtureStore(path,recover=True)
+    def test_chronological_conflict(self):
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence
+        from autotrader.execution_events import ExecutionEvent
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"fixture.db"
+            with FixtureStore(path) as store:
+                start=start_fixture(store,NOW,side=1,**inputs())
+                first=ExecutionEvent("fill",start.intent.intent_id,"fill",1)
+                conflict=replace(first,units=2)
+                outcomes=apply_sequence(store,start,(AvailableEvent(NOW+1,first),AvailableEvent(NOW+2,conflict)),asof_ms=NOW+2)
+                self.assertEqual(tuple(x[2] for x in outcomes),("applied","conflict_halted"))
+            with FixtureStore(path,recover=True) as store:
+                self.assertEqual(store.state().filled,1)
+                self.assertTrue(store.state().halted)
