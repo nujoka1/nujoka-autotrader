@@ -62,7 +62,7 @@ def initialize(directory, config):
     return state
 
 
-def _replay(directory, config, event=None):
+def _replay(directory, config, event=None, *, checkpoint_count=None):
     """Offline append; replay all bounded history before accepting a new event."""
     from .monitoring_event import MonitoringEvent, decode_event
     from .monitoring_transition import advance_equity, advance_cost
@@ -96,6 +96,9 @@ def _replay(directory, config, event=None):
                 if saved.sha256!=rows[0][4]:
                     raise ValueError("checkpoint digest mismatch")
                 state=MonitoringState.initial(config)
+                if checkpoint_count is not None and (type(checkpoint_count) is not int or not 0<=checkpoint_count<=10000 or event is not None):
+                    raise ValueError("invalid historical checkpoint")
+                checkpoint=state if checkpoint_count==0 else None
                 previous={}
                 seen=set()
                 cost_events=[]
@@ -138,12 +141,18 @@ def _replay(directory, config, event=None):
                         raise ValueError("event index mismatch")
                     if advance(item)!=diagnostic:
                         raise ValueError("assessment replay mismatch")
+                    if ordinal==checkpoint_count:
+                        checkpoint=state
                     if event is not None and (stream,sequence)==(event.stream,event.sequence):
                         if raw!=payload:
                             raise ValueError("sequence conflict")
                         duplicate=True
                 if state!=saved:
                     raise ValueError("replay checkpoint mismatch")
+                if checkpoint_count is not None:
+                    if checkpoint is None:
+                        raise ValueError("historical checkpoint unavailable")
+                    return checkpoint,state
                 if event is None:
                     return state,"recovered_halted"
                 if duplicate:
@@ -165,3 +174,10 @@ def append(directory, config, event):
 def recover(directory, config):
     """Verify existing history without creating a database or advancing state."""
     return _replay(directory,config)
+
+
+def recover_checkpoint(directory,config,event_count):
+    """Verify full history and return historical and current states under one lock."""
+    if type(event_count) is not int or not 0<=event_count<=10000:
+        raise ValueError("invalid checkpoint count")
+    return _replay(directory,config,checkpoint_count=event_count)
