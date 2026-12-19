@@ -47,6 +47,7 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
+                self.db.execute("PRAGMA user_version=2")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
@@ -66,6 +67,8 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if self.db.execute("PRAGMA user_version").fetchone()!=(2,):
+                    raise ValueError("unsupported fixture schema version")
                 if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
@@ -177,12 +180,27 @@ class FixtureStore:
                     return "conflict_halted"
                 return "duplicate"
             state=self.state()
-            outcome=assess_flat(state,observation,now_ms) if state is not None else "missing_intent"
+            if state is None:
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
+                                (payload,"missing_intent"))
+                return "missing_intent"
+            outcome=assess_flat(state,observation,now_ms)
             seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
             self.db.execute("INSERT INTO fixture_reconciliation VALUES(?,?,?,?)",
                             (observation.observation_id,payload,outcome,seq))
             # Assessment is audit evidence only. Never erase unresolved lifecycle.
             return outcome
+
+    def confirmed_flat(self):
+        """Derived terminal assessment, not a mutation of the event history."""
+        with self.transaction():
+            state=self.state()
+            if state is None or state.open_units or state.state not in ("unknown","rejected","closed"):
+                return False
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            return self.db.execute(
+                "SELECT 1 FROM fixture_reconciliation WHERE event_seq=? AND outcome='synthetic_flat_consistent' LIMIT 1",
+                (seq,)).fetchone() is not None
 
     def close(self):
         if self._owner_fd is not None:
