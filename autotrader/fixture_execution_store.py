@@ -82,6 +82,7 @@ class FixtureStore:
             with self.transaction():
                 saved=self.state()
                 self._verify_receipt(saved)
+                self._verify_availability(saved)
                 rows=self.db.execute("SELECT seq,event_id,payload FROM fixture_events ORDER BY seq")
                 checkpoints={0:Exposure(saved.intent) if saved is not None else None}
                 if saved is None:
@@ -187,6 +188,51 @@ class FixtureStore:
                 self.db.execute("ROLLBACK")
             raise
 
+    def _verify_availability(self,state):
+        receipt=self.db.execute("SELECT payload FROM fixture_receipt WHERE id=1").fetchone()
+        rows=self.db.execute("SELECT seq,available_ms,event_id,payload,outcome FROM fixture_availability ORDER BY seq")
+        previous=json.loads(receipt[0])["admission"]["asof_ms"] if receipt else 0
+        replay=Exposure(state.intent) if state is not None else None
+        accepted=[]
+        rejected=[]
+        seen={}
+        for expected,(seq,stamp,eid,payload,outcome) in enumerate(rows,1):
+            event=ExecutionEvent(**json.loads(payload))
+            if (receipt is None or replay is None or seq!=expected or type(stamp) is not int
+                    or stamp<previous or eid!=event.event_id or encode(event)!=payload
+                    or event.intent_id!=state.intent.intent_id):
+                raise ValueError("invalid availability evidence")
+            previous=stamp
+            if eid in seen:
+                old_stamp,old_payload=seen[eid]
+                if old_payload==payload:
+                    if old_stamp!=stamp:
+                        raise ValueError("duplicate availability mismatch")
+                    actual="duplicate"
+                else:
+                    actual="conflict_halted"
+                    rejected.append((payload,"conflict"))
+                    replay=replace(replay,halted=True)
+            else:
+                try:
+                    replay=reduce_event(replay,event)
+                except ValueError:
+                    actual="invalid_halted"
+                    rejected.append((payload,"invalid_transition"))
+                    replay=replace(replay,halted=True)
+                else:
+                    actual="applied"
+                    seen[eid]=(stamp,payload)
+                    accepted.append((eid,payload))
+            if outcome!=actual:
+                raise ValueError("availability outcome mismatch")
+        if receipt is not None:
+            if accepted!=self.db.execute("SELECT event_id,payload FROM fixture_events ORDER BY seq").fetchall():
+                raise ValueError("missing or inconsistent event availability")
+            actual=self.db.execute("SELECT payload,reason FROM fixture_rejections WHERE reason IN ('conflict','invalid_transition') ORDER BY seq").fetchall()
+            if rejected!=actual:
+                raise ValueError("missing rejection availability")
+
     def _verify_receipt(self,state):
         from .risk_receipt import RiskReceipt
         from .execution_intent import from_receipt
@@ -225,6 +271,9 @@ class FixtureStore:
             raise ValueError("typed event required")
         payload=encode(event)
         with self.transaction():
+            required=self.db.execute("SELECT receipt_required FROM fixture_execution_v1 WHERE id=1").fetchone()[0]
+            if bool(required)!=(available_ms is not None):
+                raise ValueError("availability requirement mismatch")
             if available_ms is not None:
                 if type(available_ms) is not int or available_ms<0:
                     raise ValueError("invalid availability")
