@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from .drift_detector import Reference, ReturnObservation, DriftState, advance
 from .drift_registry import encode
+from .supervisor_health import counter
 from .processing_lock import lock
 from .supervisor_interlock import persist_halt, halt_status
 from .monitoring_decode import _pairs, _constant
@@ -45,7 +46,10 @@ def read(root,name):
         data=src.read(8193)
     if not 1<=len(data)<=8192:
         raise ValueError("invalid record length")
-    return json.loads(data.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=_constant)
+    value=json.loads(data.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=_constant)
+    if encode(value)!=data:
+        raise ValueError("noncanonical journal record")
+    return value
 
 def private_root(directory):
     root=Path(directory)
@@ -99,10 +103,26 @@ def _replay(root,reference):
         last_now=item["now_ms"]
     return state,last_now,previous_sha
 
-def recover(directory,reference):
+def checkpoint(directory,reference):
+    """Export a checkpoint for independent retention."""
     root=private_root(directory)
     with lock(root/"drift-journal-owner"):
-        return _replay(root,reference)[0]
+        state,_,head=_replay(root,reference)
+        return _checkpoint(state,head)
+
+def _checkpoint(state,head):
+    return {"protocol":"drift_checkpoint_v1","count":len(state.observations),
+            "head_sha256":head,"reference_sha256":hashlib.sha256(encode(record(state.reference))).hexdigest(),
+            "first_alarm":state.first_alarm,"trading_authorized":False}
+
+def recover(directory,reference,*,expected_checkpoint=None):
+    root=private_root(directory)
+    with lock(root/"drift-journal-owner"):
+        state,_,head=_replay(root,reference)
+        if expected_checkpoint is not None:
+            if type(expected_checkpoint) is not dict or encode(expected_checkpoint)!=encode(_checkpoint(state,head)):
+                raise ValueError("independent checkpoint mismatch")
+        return state
 
 def append(directory,reference,observation,now_ms):
     root=private_root(directory)
@@ -110,6 +130,9 @@ def append(directory,reference,observation,now_ms):
         state,last_now,previous_sha=_replay(root,reference)
         if type(observation) is not ReturnObservation:
             raise ValueError("typed return required")
+        counter(now_ms)
+        if observation.available_ms>now_ms or now_ms<last_now:
+            raise ValueError("invalid assessment clock")
         for prior in state.observations:
             if prior.execution_id==observation.execution_id:
                 if prior==observation:
