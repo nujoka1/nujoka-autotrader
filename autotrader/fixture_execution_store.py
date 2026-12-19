@@ -84,6 +84,7 @@ class FixtureStore:
                 saved=self.state()
                 self._verify_receipt(saved)
                 self._verify_availability(saved)
+                self._verify_operations(saved)
                 rows=self.db.execute("SELECT seq,event_id,payload FROM fixture_events ORDER BY seq")
                 checkpoints={0:Exposure(saved.intent) if saved is not None else None}
                 if saved is None:
@@ -210,6 +211,89 @@ class FixtureStore:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
             raise
+
+    def _verify_operations(self,state):
+        receipt=self.db.execute("SELECT payload FROM fixture_receipt WHERE id=1").fetchone()
+        rows=self.db.execute("SELECT seq,kind,available_ms,payload,outcome,event_seq FROM fixture_operations ORDER BY seq")
+        previous=json.loads(receipt[0])["admission"]["asof_ms"] if receipt else 0
+        replay=Exposure(state.intent) if state is not None else None
+        events=[]
+        availability=[]
+        observations={"net":{},"gross":{}}
+        rejections=[]
+        for expected,(seq,kind,stamp,payload,outcome,checkpoint) in enumerate(rows,1):
+            if receipt is None or replay is None or seq!=expected or type(stamp) is not int or stamp<previous:
+                raise ValueError("invalid operation chronology")
+            previous=stamp
+            if kind=="execution":
+                event=ExecutionEvent(**json.loads(payload))
+                if encode(event)!=payload:
+                    raise ValueError("invalid execution encoding")
+                old=next((p for eid,p in events if eid==event.event_id),None)
+                if old is not None:
+                    actual="duplicate" if old==payload else "conflict_halted"
+                    if old!=payload:
+                        rejections.append((payload,"conflict"))
+                        replay=replace(replay,halted=True)
+                else:
+                    try:
+                        replay=reduce_event(replay,event)
+                    except ValueError:
+                        actual="invalid_halted"
+                        rejections.append((payload,"invalid_transition"))
+                        replay=replace(replay,halted=True)
+                    else:
+                        actual="applied"
+                        events.append((event.event_id,payload))
+                availability.append((stamp,event.event_id,payload,outcome))
+            elif kind in observations:
+                data=json.loads(payload)
+                if type(data["now_ms"]) is not int or data["now_ms"]!=stamp:
+                    raise ValueError("observation clock mismatch")
+                replay=replace(replay,halted=True)
+                if kind=="net":
+                    obs=FlatObservation(**data["observation"])
+                    canonical=json.dumps({"observation":asdict(obs),"now_ms":stamp},sort_keys=True,separators=(",",":"),allow_nan=False)
+                    assessed=assess_flat(replay,obs,stamp)
+                    conflict="conflict_halted"
+                    reason="reconciliation_conflict"
+                else:
+                    f=data["inventory"]
+                    obs=FlatObservation(**f["observation"])
+                    inventory=GrossObservation(obs,f["long_units"],f["short_units"],f["inventory_complete"])
+                    canonical=self._gross_payload(inventory,stamp)
+                    assessed=assess_gross_flat(replay,inventory,stamp)
+                    conflict="invalid_halted"
+                    reason="gross_conflict_or_missing_intent"
+                if canonical!=payload:
+                    raise ValueError("invalid observation encoding")
+                old=observations[kind].get(obs.observation_id)
+                if old is None:
+                    actual=assessed
+                    observations[kind][obs.observation_id]=(payload,actual,len(events))
+                elif old[0]==payload:
+                    actual="duplicate"
+                else:
+                    actual=conflict
+                    rejections.append((payload,reason))
+            else:
+                raise ValueError("unknown operation kind")
+            if actual!=outcome or checkpoint!=len(events):
+                raise ValueError("operation outcome or checkpoint mismatch")
+        if receipt is None:
+            return
+        for expected,sql in (
+            (events,"SELECT event_id,payload FROM fixture_events ORDER BY seq"),
+            (availability,"SELECT available_ms,event_id,payload,outcome FROM fixture_availability ORDER BY seq"),
+            (rejections,"SELECT payload,reason FROM fixture_rejections ORDER BY seq")):
+            if expected!=self.db.execute(sql).fetchall():
+                raise ValueError("operation projection mismatch")
+        for kind,table in (("net","fixture_reconciliation"),("gross","fixture_gross")):
+            actual={oid:(p,o,s) for oid,p,o,s in self.db.execute("SELECT observation_id,payload,outcome,event_seq FROM "+table)}
+            if actual!=observations[kind]:
+                raise ValueError("observation projection mismatch")
+        if replace(replay,halted=True)!=state:
+            raise ValueError("operation exposure mismatch")
 
     def _verify_availability(self,state):
         receipt=self.db.execute("SELECT payload FROM fixture_receipt WHERE id=1").fetchone()
