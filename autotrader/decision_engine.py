@@ -6,6 +6,7 @@ from .decision_context import DecisionContext, derive_context
 from .market_conditions import EPOCH
 from .opportunity_ranking import Ranking, rank_opportunities
 from .opportunity_gate import OpportunityPolicy
+from .opportunity_evidence import OpportunityEvidence
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,9 @@ def decide(asof_ms, *, conditions, sessions, calendar, evidence, policy):
     """
     if type(policy) is not OpportunityPolicy:
         raise ValueError("typed opportunity policy required")
+    if type(evidence) is not tuple or len(evidence) > 1000 or not all(
+            type(item) is OpportunityEvidence for item in evidence):
+        raise ValueError("bounded typed evidence required")
     context = derive_context(asof_ms, conditions=conditions, sessions=sessions,
                              calendar=calendar)
     def abstain(reason):
@@ -45,8 +49,10 @@ def decide(asof_ms, *, conditions, sessions, calendar, evidence, policy):
         return abstain("conditions_not_ready")
     if observation.volatility_band not in ("low", "normal", "high"):
         return abstain("volatility_regime_unknown")
+    now = EPOCH + timedelta(milliseconds=asof_ms)
+    available = tuple(item for item in evidence if item.available_at <= now)
     ranking = rank_opportunities(
-        evidence, EPOCH + timedelta(milliseconds=asof_ms), policy,
+        available, now, policy,
         observed_regime="volatility:" + observation.volatility_band,
         conditions_status=observation.status,
         calendar_status=context.calendar.status)
