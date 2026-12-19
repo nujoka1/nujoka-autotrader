@@ -68,7 +68,7 @@ def assess(now, heartbeat, previous=None):
         reasons.append("clock_discontinuity")
     if elapsed>=5000:
         reasons.append("heartbeat_timeout")
-    if not 0<=quote_age<=3000:
+    if heartbeat.quote_utc_ms>heartbeat.clock.utc_ms or not 0<=quote_age<=3000:
         reasons.append("quote_stale_or_future")
     if feed_age>=30000:
         reasons.append("feed_inactive")
@@ -81,7 +81,10 @@ def assess(now, heartbeat, previous=None):
                 or heartbeat.feed_progress_ms<previous.feed_progress_ms
                 or heartbeat.quote_utc_ms<previous.quote_utc_ms):
             reasons.append("heartbeat_regression")
+        elif abs((heartbeat.clock.utc_ms-previous.clock.utc_ms)
+                 -(heartbeat.clock.monotonic_ms-previous.clock.monotonic_ms))>1000:
+            reasons.append("heartbeat_clock_discontinuity")
     return Health(not reasons,tuple(reasons),
                   feed_age>=120000 or bool(set(reasons)&{
                       "clock_rollback_or_future","clock_discontinuity",
-                      "heartbeat_regression","heartbeat_timeout"}))
+                      "heartbeat_regression","heartbeat_timeout","heartbeat_clock_discontinuity"}))
