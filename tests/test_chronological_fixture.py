@@ -216,3 +216,35 @@ class ChronologicalFixtureTests(unittest.TestCase):
                 self.assertEqual(validate_snapshot(root)[0],2)
                 with self.assertRaises(ValueError):
                     assess_fixture_safety(root,store,start,Clock(now.boot,NOW,NOW),args["snapshot"],args["risk_policy"])
+
+    def test_fixture_supervisor_feed_and_quote_faults(self):
+        from dataclasses import asdict
+        from autotrader.chronological_fixture import assess_fixture_safety
+        from autotrader.supervisor_health import Clock,Heartbeat,assess
+        from autotrader.supervisor_runtime import publish
+        from autotrader.supervisor_interlock import halt_status
+        from autotrader.safety_journal import validate_snapshot
+        from decimal import Decimal
+        for scenario,feed_age,quote_age,expected in (
+                ("frozen",120000,0,"supervisor_unhealthy"),
+                ("stale",0,3001,"supervisor_unhealthy"),
+                ("crossed",0,0,"risk:invalid_limits")):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
+                args=inputs()
+                stamp=NOW+120001
+                now=Clock("12345678-1234-1234-1234-123456789abc",stamp,stamp)
+                heartbeat=Heartbeat(now,1,stamp-feed_age,stamp-quote_age)
+                health=assess(now,heartbeat)
+                publish(Path(root)/"health.json",{"protocol":"supervisor_fixture_v1","clock":asdict(now),"health":asdict(health),"halted":True,"trading_authorized":False})
+                snapshot=replace(args["snapshot"],now_ms=stamp,quote_ms=stamp,account_ms=stamp)
+                if scenario=="crossed":
+                    snapshot=replace(snapshot,bid=snapshot.ask+Decimal(".00001"))
+                with FixtureStore(Path(root)/"fixture.db") as store:
+                    start=start_fixture(store,NOW,side=1,**args)
+                    result=assess_fixture_safety(root,store,start,now,snapshot,args["risk_policy"])
+                    self.assertEqual(result.worker_reason,expected)
+                    self.assertTrue(result.reconciliation_required)
+                    self.assertFalse(result.trading_authorized)
+                    self.assertFalse(result.flatten_authorized)
+                    self.assertEqual(halt_status(root),"persistent_halt")
+                    self.assertEqual(validate_snapshot(root)[0],1)
