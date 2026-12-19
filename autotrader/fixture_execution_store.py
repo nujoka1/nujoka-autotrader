@@ -202,6 +202,34 @@ class FixtureStore:
                 "SELECT 1 FROM fixture_reconciliation WHERE event_seq=? AND outcome='synthetic_flat_consistent' LIMIT 1",
                 (seq,)).fetchone() is not None
 
+    def fresh_flat(self, now_ms):
+        """Conservative synthetic assessment; never broker proof or release authority.
+
+        Any rejected event or contradictory observation permanently disqualifies
+        this single-intent fixture. Historical confirmed_flat remains audit-only.
+        """
+        if type(now_ms) is not int or now_ms<0:
+            return False
+        with self.transaction():
+            state=self.state()
+            if state is None or state.open_units or state.state not in ("unknown","rejected","closed"):
+                return False
+            if self.db.execute("SELECT 1 FROM fixture_rejections LIMIT 1").fetchone():
+                return False
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            latest=None
+            for payload,outcome in self.db.execute(
+                    "SELECT payload,outcome FROM fixture_reconciliation WHERE event_seq=? ORDER BY rowid",
+                    (seq,)):
+                data=json.loads(payload)
+                observation=FlatObservation(**data["observation"])
+                if (outcome!="synthetic_flat_consistent"
+                        or assess_flat(state,observation,data["now_ms"])!=outcome
+                        or (latest is not None and observation.observed_ms<latest.observed_ms)):
+                    return False
+                latest=observation
+            return latest is not None and assess_flat(state,latest,now_ms)=="synthetic_flat_consistent"
+
     def close(self):
         if self._owner_fd is not None:
             try:
