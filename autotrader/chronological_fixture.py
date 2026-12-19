@@ -37,3 +37,36 @@ def start_fixture(store,asof_ms,*,side,conditions,sessions,calendar,evidence,
     intent=from_receipt(receipt,side=side)
     store.begin(intent,receipt=receipt)
     return FixtureStart(receipt.sha256,intent,risk["reason"])
+
+@dataclass(frozen=True)
+class AvailableEvent:
+    available_ms: int
+    event: object
+
+    def __post_init__(self):
+        from .execution_events import ExecutionEvent
+        if type(self.available_ms) is not int or self.available_ms<0 or type(self.event) is not ExecutionEvent:
+            raise ValueError("invalid available event")
+
+def apply_sequence(store,start,events,*,asof_ms):
+    """Bounded in-process synthetic batch; no durable availability watermark."""
+    if (type(store) is not FixtureStore or type(start) is not FixtureStart
+            or start.intent is None or type(events) is not tuple or len(events)>10000
+            or type(asof_ms) is not int or asof_ms<0):
+        raise ValueError("invalid sequence context")
+    state=store.state()
+    if state is None or state.intent!=start.intent:
+        raise ValueError("intent mismatch")
+    row=store.db.execute("SELECT payload,sha256 FROM fixture_receipt WHERE id=1").fetchone()
+    if row is None or row[1]!=start.receipt_sha256:
+        raise ValueError("missing admission evidence")
+    store._verify_receipt(state)
+    previous=json.loads(row[0])["admission"]["asof_ms"]
+    if asof_ms<previous:
+        raise ValueError("clock precedes admission")
+    for item in events:
+        if (type(item) is not AvailableEvent or not previous<=item.available_ms<=asof_ms
+                or item.event.intent_id!=start.intent.intent_id):
+            raise ValueError("invalid chronological event")
+        previous=item.available_ms
+    return tuple((item.available_ms,item.event.event_id,store.apply(item.event)) for item in events)
