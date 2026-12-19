@@ -7,7 +7,7 @@ def amount(value, *, positive=False, nonnegative=False):
     if type(value) is not Decimal or not value.is_finite():
         raise ValueError("finite Decimal required")
     parts=value.as_tuple()
-    if len(parts.digits)>24 or not -12<=parts.exponent<=12 or abs(value)>Decimal("1000000000000"):
+    if len(parts.digits)>24 or not -12<=parts.exponent<=12 or value.copy_abs()>Decimal("1000000000000"):
         raise ValueError("amount outside fixture bounds")
     if (positive and value<=0) or (nonnegative and value<0):
         raise ValueError("invalid amount sign")
