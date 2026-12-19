@@ -9,6 +9,9 @@ from autotrader.decision_context import derive_context
 from autotrader.decision_engine import decide
 from autotrader.decision_record import record_decision
 from autotrader.opportunity_gate import OpportunityPolicy
+from autotrader.opportunity_evidence import OpportunityEvidence
+from unittest.mock import patch
+from autotrader.tick_execution import EntryObservation
 
 NOW = datetime(2020, 2, 3, 14, tzinfo=timezone.utc)
 MS = (NOW - EPOCH) // timedelta(milliseconds=1)
@@ -66,6 +69,25 @@ class DecisionTests(unittest.TestCase):
         ctx = derive_context(MS, **engines())
         with self.assertRaises(ValueError):
             replace(ctx, asof_ms=MS+1)
+
+    def test_future_duplicate_receipt_exclusion(self):
+        digest = "a"*64
+        item = OpportunityEvidence("a", digest, digest, digest, digest, digest,
+            NOW-timedelta(days=30), NOW-timedelta(days=1), NOW, 4, 100,
+            40, 30, 10, 20, 50, "volatility:normal")
+        future = replace(item, available_at=NOW+timedelta(days=1))
+        a = record_decision(MS, **engines(), evidence=(item,), policy=POLICY)
+        b = record_decision(MS, **engines(), evidence=(future,item), policy=POLICY)
+        self.assertEqual(a, b)
+        with self.assertRaises(ValueError):
+            record_decision(MS, **engines(), evidence=(item,item), policy=POLICY)
+
+    def test_clear_calendar_missing_market(self):
+        # Isolate orchestration with a synthetic calendar response.
+        with patch.object(CalendarTimeline, "assess",
+                          return_value=EntryObservation("clear", "fixture")):
+            result = decide(MS, **engines(), evidence=(), policy=POLICY)
+        self.assertEqual(result.reason, "conditions_not_ready")
 
 
 if __name__ == "__main__":
