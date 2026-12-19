@@ -18,7 +18,8 @@ class FlatObservation:
         if (type(self.intent_id) is not str or len(self.intent_id)!=64
                 or any(c not in "0123456789abcdef" for c in self.intent_id)
                 or any(type(v) is not int or v<0 for v in
-                       (self.observed_ms,self.open_units,self.pending_orders))
+                       (self.observed_ms,self.pending_orders))
+                or type(self.open_units) is not int or abs(self.open_units)>100_000_000
                 or type(self.complete) is not bool):
             raise ValueError("invalid synthetic observation")
 
@@ -32,6 +33,8 @@ def assess_flat(state, observation, now_ms):
         return "intent_mismatch"
     if not observation.complete:
         return "incomplete"
+    # Signed external units are account-direction units; any nonzero balance
+    # precludes flatness, regardless of direction.
     if observation.open_units or observation.pending_orders:
         return "external_exposure"
     if state.open_units:

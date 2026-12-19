@@ -25,8 +25,8 @@ def assess_recovery(directory, store, now):
     if halt_status(directory)!="persistent_halt":
         return RecoveryAssessment("invalid_halt_evidence",True)
     try:
-        if store.fresh_flat(now.utc_ms):
-            return RecoveryAssessment("synthetic_flat_consistent_halted",False)
+        if store.fresh_gross_flat(now.utc_ms):
+            return RecoveryAssessment("synthetic_gross_flat_consistent_halted",False)
         return RecoveryAssessment("exposure_unresolved",True)
     except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError):
         return RecoveryAssessment("ledger_unavailable_or_invalid",True)
