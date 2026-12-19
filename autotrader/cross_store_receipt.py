@@ -28,14 +28,22 @@ def publish_monitoring(directory, *, receipt_sha256, intent_id, config_sha256,
     path=root/"cross-store-monitoring.json"
     with lock(root/"cross-store-owner"):
         if path.exists() or path.is_symlink():
+            if path.is_symlink():
+                raise ValueError("unsafe receipt path")
             old=read_bounded(path)
             if (type(old) is not dict or old.get("status")!="complete"
                     or set(old)!=set(request)|{"status","result_sha256"}
                     or any(old.get(k)!=request[k] for k in ("protocol","receipt_sha256","intent_id","config_sha256","trading_authorized","flatten_authorized"))
                     or digest(old.get("result_sha256"))!=prior_sha256
+                    or old.get("trading_authorized") is not False
+                    or old.get("flatten_authorized") is not False
                     or type(old.get("operation_seq")) is not int
+                    or old["operation_seq"]<0
                     or old["operation_seq"]>operation_seq):
                 raise ValueError("unresolved or inconsistent cross-store receipt")
+        if path.exists():
+            digest(old.get("prior_sha256"))
+            digest(old.get("request_sha256"))
         publish(path,dict(request,status="pending"))
         result=append_verified()
         result_sha256=digest(result)
