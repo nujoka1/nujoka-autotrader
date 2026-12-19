@@ -44,6 +44,7 @@ def publication_fresh(path, now):
 
 
 def monitor(directory, *, cycles=60, interval_ms=250):
+    from .supervisor_interlock import persist_halt
     if type(cycles) is not int or not 1<=cycles<=10000:
         raise ValueError("invalid cycle limit")
     if type(interval_ms) is not int or not 100<=interval_ms<=1000:
@@ -51,6 +52,7 @@ def monitor(directory, *, cycles=60, interval_ms=250):
     directory=Path(directory)
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     with lock(directory/"supervisor-owner"):
+        persist_halt(directory,"offline_startup")
         previous=None
         for index in range(cycles):
             now=read_clock()
@@ -65,6 +67,7 @@ def monitor(directory, *, cycles=60, interval_ms=250):
                 "health":asdict(health),"halted":True,"trading_authorized":False,
             })
             if not health.healthy:
+                persist_halt(directory,health.reasons[0])
                 return 1
             previous=observation
             if index+1<cycles:
