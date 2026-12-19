@@ -4,7 +4,7 @@ from pathlib import Path
 from .processing_lock import lock
 from .supervisor_runtime import publish
 from .supervisor_process import read_bounded
-from .supervisor_health import Clock, Health
+from .supervisor_health import Clock
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,10 @@ def persist_halt(directory, reason):
     directory=Path(directory)
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     with lock(directory/"interlock-owner"):
+        if halt_status(directory)=="persistent_halt":
+            return
+        if (directory/"halt.json").exists() or (directory/"halt.json").is_symlink():
+            raise ValueError("invalid existing halt record; preserve for inspection")
         publish(directory/"halt.json",{
             "protocol":"supervisor_halt_v1","halted":True,
             "reason":reason,"trading_authorized":False,
