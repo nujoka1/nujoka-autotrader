@@ -2,7 +2,7 @@
 import sqlite3
 import json
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from .execution_intent import ExecutionIntent
 from .execution_events import Exposure, ExecutionEvent, reduce_event
@@ -24,6 +24,7 @@ class FixtureStore:
             with self.transaction():
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
+                self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
         except BaseException:
             self.db.close()
@@ -50,12 +51,12 @@ class FixtureStore:
             self.db.execute("UPDATE fixture_execution_v1 SET state=? WHERE id=1",(encode(Exposure(intent)),))
 
     def state(self):
-        raw=self.db.execute("SELECT state FROM fixture_execution_v1 WHERE id=1").fetchone()[0]
+        halted,raw=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
         if raw is None:
             return None
         data=json.loads(raw)
         data["intent"]=ExecutionIntent(**data["intent"])
-        return Exposure(**data)
+        return replace(Exposure(**data),halted=bool(halted) or data["halted"])
 
     def apply(self,event):
         if type(event) is not ExecutionEvent:
@@ -67,11 +68,13 @@ class FixtureStore:
                 if old[0]==payload:
                     return "duplicate"
                 self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",(payload,"conflict"))
                 return "conflict_halted"
             try:
                 next_state=reduce_event(self.state(),event)
             except ValueError:
                 self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",(payload,"invalid_transition"))
                 return "invalid_halted"
             self.db.execute("INSERT INTO fixture_events(event_id,payload) VALUES(?,?)",(event.event_id,payload))
             self.db.execute("UPDATE fixture_execution_v1 SET state=?,halted=MAX(halted,?) WHERE id=1",(encode(next_state),int(next_state.halted)))
