@@ -54,3 +54,39 @@ class CrossStoreReceiptTests(unittest.TestCase):
                     self.request(root,**args)
                 self.assertEqual(path.read_bytes(),before)
             self.assertEqual(self.request(root,prior_sha256="e"*64,operation_seq=2),"e"*64)
+
+    def test_inspection_pending_and_complete(self):
+        from autotrader.cross_store_receipt import inspect_monitoring_receipt
+        with tempfile.TemporaryDirectory() as root:
+            def inspect(current,**changes):
+                args=dict(receipt_sha256="a"*64,intent_id="b"*64,
+                          config_sha256="c"*64,current_sha256=current,operation_seq=1)
+                args.update(changes)
+                return inspect_monitoring_receipt(root,**args)
+            with self.assertRaises(ValueError):
+                inspect("d"*64)
+            def fault(path,data):
+                if data.get("status")=="complete":
+                    raise OSError("injected completion failure")
+                publish(path,data)
+            with patch("autotrader.cross_store_receipt.publish",side_effect=fault):
+                with self.assertRaises(OSError):
+                    self.request(root)
+            path=Path(root)/"cross-store-monitoring.json"
+            before=path.read_bytes()
+            self.assertEqual(inspect("d"*64),"pending_prior_consistent")
+            self.assertEqual(inspect("e"*64),"pending_state_changed")
+            self.assertEqual(path.read_bytes(),before)
+            with self.assertRaises(ValueError):
+                inspect("e"*64,config_sha256="f"*64)
+        with tempfile.TemporaryDirectory() as root:
+            self.request(root)
+            self.assertEqual(inspect("e"*64),"complete_consistent_halted")
+            with self.assertRaises(ValueError):
+                inspect("d"*64)
+            path=Path(root)/"cross-store-monitoring.json"
+            row=read_bounded(path)
+            row["trading_authorized"]=True
+            publish(path,row)
+            with self.assertRaises(ValueError):
+                inspect("e"*64)
