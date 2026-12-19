@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from .execution_intent import ExecutionIntent
 from .execution_events import Exposure, ExecutionEvent, reduce_event
+from .fixture_reconciliation import FlatObservation, assess_flat
 
 
 def encode(value):
@@ -29,6 +30,7 @@ class FixtureStore:
             with self.transaction():
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
+                self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
         except BaseException:
@@ -45,7 +47,7 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections"}:
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("database integrity failure")
@@ -119,6 +121,28 @@ class FixtureStore:
             self.db.execute("INSERT INTO fixture_events(event_id,payload) VALUES(?,?)",(event.event_id,payload))
             self.db.execute("UPDATE fixture_execution_v1 SET state=?,halted=MAX(halted,?) WHERE id=1",(encode(next_state),int(next_state.halted)))
             return "applied"
+
+    def reconcile_flat(self,observation,now_ms):
+        if type(observation) is not FlatObservation or type(now_ms) is not int:
+            raise ValueError("typed reconciliation inputs required")
+        payload=json.dumps({"observation":asdict(observation),"now_ms":now_ms},
+                           sort_keys=True,separators=(",",":"),allow_nan=False)
+        with self.transaction():
+            self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+            old=self.db.execute("SELECT payload,outcome FROM fixture_reconciliation WHERE observation_id=?",
+                                (observation.observation_id,)).fetchone()
+            if old:
+                if old[0]!=payload:
+                    self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
+                                    (payload,"reconciliation_conflict"))
+                    return "conflict_halted"
+                return "duplicate"
+            state=self.state()
+            outcome=assess_flat(state,observation,now_ms) if state is not None else "missing_intent"
+            self.db.execute("INSERT INTO fixture_reconciliation VALUES(?,?,?)",
+                            (observation.observation_id,payload,outcome))
+            # Assessment is audit evidence only. Never erase unresolved lifecycle.
+            return outcome
 
     def close(self):
         self.db.close()
