@@ -51,3 +51,34 @@ class SafetyJournalTests(unittest.TestCase):
         (self.journal/"00000002.json").write_bytes(p.read_bytes())
         with self.assertRaises(ValueError):
             recover(self.root)
+
+    def test_snapshot_consistency(self):
+        from autotrader.integrated_safety import record_safety
+        from autotrader.safety_journal import validate_snapshot
+        clock=Clock("12345678-1234-1234-1234-123456789abc",1000,1000)
+        record_safety(self.root,None,clock,None,None)
+        self.assertEqual(validate_snapshot(self.root),recover(self.root))
+    def test_snapshot_mutation(self):
+        from autotrader.integrated_safety import record_safety
+        from autotrader.safety_journal import validate_snapshot
+        clock=Clock("12345678-1234-1234-1234-123456789abc",1000,1000)
+        record_safety(self.root,None,clock,None,None)
+        path=self.root/"integrated-safety.json"
+        path.write_text(path.read_text().replace('"trading_authorized":false','"trading_authorized":true'))
+        with self.assertRaises(ValueError):
+            validate_snapshot(self.root)
+    def test_interrupted_publication(self):
+        from unittest.mock import patch
+        from autotrader.integrated_safety import record_safety
+        from autotrader.safety_journal import validate_snapshot
+        from autotrader.supervisor_interlock import halt_status
+        clock=Clock("12345678-1234-1234-1234-123456789abc",1000,1000)
+        record_safety(self.root,None,clock,None,None)
+        first=validate_snapshot(self.root)
+        with patch("autotrader.integrated_safety.publish",side_effect=OSError("interrupted")):
+            result=record_safety(self.root,None,clock,None,None)
+        self.assertEqual(result.failed_component,"persistence")
+        self.assertEqual(recover(self.root)[0],first[0]+1)
+        with self.assertRaises(ValueError):
+            validate_snapshot(self.root)
+        self.assertEqual(halt_status(self.root),"persistent_halt")
