@@ -126,3 +126,41 @@ print(status,state.sha256)
 """
         result=subprocess.run([sys.executable,"-c",script,str(self.root)],capture_output=True,text=True,timeout=20,check=True)
         self.assertEqual(result.stdout.strip(),"recovered_halted "+state.sha256)
+
+
+    def test_forced_termination(self):
+        import subprocess
+        import sys
+        state,_=append(self.root,self.config,self.equity(1,110))
+        script="""
+import os, signal, sqlite3, sys
+from pathlib import Path
+from autotrader.processing_lock import lock
+root=Path(sys.argv[1])
+with lock(root/"monitoring-owner"):
+    db=sqlite3.connect(root/"monitoring.sqlite")
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("UPDATE monitoring_control SET state=? WHERE id=1",(b"interrupted",))
+    os.kill(os.getpid(),signal.SIGKILL)
+"""
+        result=subprocess.run([sys.executable,"-c",script,str(self.root)],capture_output=True,timeout=20)
+        self.assertEqual(result.returncode,-9,result.stderr)
+        self.assertEqual(recover(self.root,self.config)[0],state)
+
+    def test_owner_conflict(self):
+        from autotrader.processing_lock import lock
+        with lock(self.root/"monitoring-owner"):
+            self.assertEqual(assess_recovery(self.root,self.config).status,"unavailable_or_invalid")
+        self.assertEqual(assess_recovery(self.root,self.config).status,"consistent_halted")
+
+    def test_storage_bound(self):
+        with (self.root/"monitoring.sqlite").open("r+b") as f:
+            f.truncate(128*1024*1024+1)
+        self.assertEqual(assess_recovery(self.root,self.config).status,"unavailable_or_invalid")
+
+    def test_event_capacity(self):
+        from autotrader.monitoring_contract import MonitoringState
+        state=MonitoringState.initial(self.config)
+        with self.assertRaises(ValueError):
+            replace(state,event_count=10001,equity_sequence=10001)
