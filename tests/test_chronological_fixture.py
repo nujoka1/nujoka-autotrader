@@ -184,3 +184,34 @@ class ChronologicalFixtureTests(unittest.TestCase):
             with FixtureStore(path,recover=True) as store:
                 self.assertEqual(store.state().filled,0)
                 self.assertTrue(store.state().halted)
+
+    def test_fixture_supervisor_missing_worker_and_restart(self):
+        from autotrader.chronological_fixture import AvailableEvent,apply_sequence,assess_fixture_safety
+        from autotrader.execution_events import ExecutionEvent
+        from autotrader.supervisor_health import Clock
+        from autotrader.supervisor_interlock import halt_status
+        from autotrader.safety_journal import validate_snapshot
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"fixture.db"
+            args=inputs()
+            now=Clock("12345678-1234-1234-1234-123456789abc",NOW+1,NOW+1)
+            with FixtureStore(path) as store:
+                start=start_fixture(store,NOW,side=1,**args)
+                apply_sequence(store,start,(AvailableEvent(NOW+1,ExecutionEvent("fill",start.intent.intent_id,"fill",1)),),asof_ms=NOW+1)
+                result=assess_fixture_safety(root,store,start,now,args["snapshot"],args["risk_policy"])
+                self.assertIsNone(result.failed_component)
+                self.assertTrue(result.reconciliation_required)
+                self.assertFalse(result.drift_qualified)
+                self.assertFalse(result.trading_authorized)
+                self.assertFalse(result.flatten_authorized)
+                self.assertEqual(halt_status(root),"persistent_halt")
+                self.assertEqual(validate_snapshot(root)[0],1)
+            with FixtureStore(path,recover=True) as store:
+                self.assertEqual(store.state().filled,1)
+                self.assertTrue(store.state().halted)
+                result=assess_fixture_safety(root,store,start,now,args["snapshot"],args["risk_policy"])
+                self.assertTrue(result.reconciliation_required)
+                self.assertFalse(result.trading_authorized)
+                self.assertEqual(validate_snapshot(root)[0],2)
+                with self.assertRaises(ValueError):
+                    assess_fixture_safety(root,store,start,Clock(now.boot_id,NOW,NOW),args["snapshot"],args["risk_policy"])
