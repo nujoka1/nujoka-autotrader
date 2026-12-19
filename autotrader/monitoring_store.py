@@ -56,13 +56,13 @@ def initialize(directory, config):
     return state
 
 
-def append(directory, config, event):
+def _replay(directory, config, event=None):
     """Offline append; replay all bounded history before accepting a new event."""
     from .monitoring_event import MonitoringEvent, decode_event
     from .monitoring_transition import advance_equity, advance_cost
     from .monitoring_decode import decode_state
     from .supervisor_interlock import halt_status
-    if type(config) is not MonitoringConfig or type(event) is not MonitoringEvent:
+    if type(config) is not MonitoringConfig or (event is not None and type(event) is not MonitoringEvent):
         raise ValueError("typed append context required")
     root=Path(directory)
     info=root.lstat()
@@ -94,7 +94,7 @@ def append(directory, config, event):
                 seen=set()
                 duplicate=False
                 last_assessed=-1
-                payload=event.canonical()
+                payload=event.canonical() if event is not None else None
                 def advance(item):
                     nonlocal state,last_assessed
                     if item.assessed_ms<last_assessed:
@@ -114,12 +114,14 @@ def append(directory, config, event):
                     if ordinal!=state.event_count+1 or (stream,sequence,execution_id)!=(item.stream,item.sequence,item.execution_id):
                         raise ValueError("event index mismatch")
                     advance(item)
-                    if (stream,sequence)==(event.stream,event.sequence):
+                    if event is not None and (stream,sequence)==(event.stream,event.sequence):
                         if raw!=payload:
                             raise ValueError("sequence conflict")
                         duplicate=True
                 if state!=saved:
                     raise ValueError("replay checkpoint mismatch")
+                if event is None:
+                    return state,"recovered_halted"
                 if duplicate:
                     return state,"duplicate"
                 advance(event)
@@ -128,3 +130,14 @@ def append(directory, config, event):
                 db.execute("UPDATE monitoring_control SET state=?,state_sha256=? WHERE id=1",
                            (state.canonical(),state.sha256))
                 return state,"appended"
+
+
+def append(directory, config, event):
+    from .monitoring_event import MonitoringEvent
+    if type(event) is not MonitoringEvent:
+        raise ValueError("typed event required")
+    return _replay(directory,config,event)
+
+def recover(directory, config):
+    """Verify existing history without creating a database or advancing state."""
+    return _replay(directory,config)
