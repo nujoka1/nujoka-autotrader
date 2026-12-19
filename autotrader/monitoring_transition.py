@@ -11,8 +11,9 @@ def advance_equity(config, state, observation, now_ms, *, previous=None):
         raise ValueError("configuration mismatch")
     baseline=state.baseline
     initial=config.equity
-    if (replace(baseline,peak_equity=initial.peak_equity)!=initial
-            or baseline.peak_equity<initial.peak_equity):
+    if (baseline.account_id!=initial.account_id or baseline.day_start_ms<initial.day_start_ms
+            or baseline.peak_equity<initial.peak_equity
+            or (baseline.day_start_ms==initial.day_start_ms and replace(baseline,peak_equity=initial.peak_equity)!=initial)):
         raise ValueError("baseline continuity mismatch")
     if type(observation) is not EquityObservation:
         raise ValueError("typed equity observation required")
