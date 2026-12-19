@@ -48,13 +48,14 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=8")
+                self.db.execute("PRAGMA user_version=9")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT, receipt_required INTEGER NOT NULL CHECK(receipt_required IN (0,1)))")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL,0)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
                 self.db.execute("CREATE TABLE fixture_gross (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_availability (seq INTEGER PRIMARY KEY, available_ms INTEGER NOT NULL, event_id TEXT NOT NULL, payload TEXT NOT NULL, outcome TEXT NOT NULL)")
+                self.db.execute("CREATE TABLE fixture_operations (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, available_ms INTEGER NOT NULL, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_receipt (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL, sha256 TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
         except BaseException:
@@ -71,9 +72,9 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(8,):
+                if self.db.execute("PRAGMA user_version").fetchone()!=(9,):
                     raise ValueError("unsupported fixture schema version")
-                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt","fixture_availability"}:
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt","fixture_availability","fixture_operations"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("database integrity failure")
@@ -137,12 +138,18 @@ class FixtureStore:
         return json.dumps({"inventory":asdict(inventory),"now_ms":now_ms},
                           sort_keys=True,separators=(",",":"),allow_nan=False)
 
+    def _record_operation(self,kind,stamp,payload,outcome):
+        if self.db.execute("SELECT receipt_required FROM fixture_execution_v1 WHERE id=1").fetchone()[0]:
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            self.db.execute("INSERT INTO fixture_operations(kind,available_ms,payload,outcome,event_seq) VALUES(?,?,?,?,?)",(kind,stamp,payload,outcome,seq))
+        return outcome
+
     def _check_observation_clock(self,now_ms):
         receipt=self.db.execute("SELECT payload FROM fixture_receipt WHERE id=1").fetchone()
         if receipt is None:
             return
         admission=json.loads(receipt[0])["admission"]["asof_ms"]
-        last=self.db.execute("SELECT MAX(stamp) FROM (SELECT available_ms AS stamp FROM fixture_availability UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_gross UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_reconciliation)").fetchone()[0]
+        last=self.db.execute("SELECT MAX(available_ms) FROM fixture_operations").fetchone()[0]
         if now_ms<admission or (last is not None and now_ms<last):
             raise ValueError("reconciliation availability regression")
 
@@ -156,16 +163,16 @@ class FixtureStore:
             self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
             old=self.db.execute("SELECT payload FROM fixture_gross WHERE observation_id=?",(oid,)).fetchone()
             if old and old[0]==payload:
-                return "duplicate"
+                return self._record_operation("gross",now_ms,payload,"duplicate")
             state=self.state()
             if old or state is None:
                 self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
                                 (payload,"gross_conflict_or_missing_intent"))
-                return "invalid_halted"
+                return self._record_operation("gross",now_ms,payload,"invalid_halted")
             outcome=assess_gross_flat(state,inventory,now_ms)
             seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
             self.db.execute("INSERT INTO fixture_gross VALUES(?,?,?,?)",(oid,payload,outcome,seq))
-            return outcome
+            return self._record_operation("gross",now_ms,payload,outcome)
 
     def fresh_gross_flat(self,now_ms):
         if type(now_ms) is not int or now_ms<0:
@@ -293,15 +300,14 @@ class FixtureStore:
             if available_ms is not None:
                 if type(available_ms) is not int or available_ms<0:
                     raise ValueError("invalid availability")
-                last=self.db.execute("SELECT MAX(stamp) FROM (SELECT available_ms AS stamp FROM fixture_availability UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_gross UNION ALL SELECT json_extract(payload, '$.now_ms') FROM fixture_reconciliation)").fetchone()[0]
-                if last is not None and available_ms<last:
-                    raise ValueError("availability regression")
+                self._check_observation_clock(available_ms)
                 prior=self.db.execute("SELECT available_ms,payload FROM fixture_availability WHERE event_id=? ORDER BY seq LIMIT 1",(event.event_id,)).fetchone()
                 if prior is not None and prior[1]==payload and prior[0]!=available_ms:
                     raise ValueError("duplicate availability mismatch")
             def finish(outcome):
                 if available_ms is not None:
                     self.db.execute("INSERT INTO fixture_availability(available_ms,event_id,payload,outcome) VALUES(?,?,?,?)",(available_ms,event.event_id,payload,outcome))
+                    self._record_operation("execution",available_ms,payload,outcome)
                 return outcome
             old=self.db.execute("SELECT payload FROM fixture_events WHERE event_id=?",(event.event_id,)).fetchone()
             if old:
@@ -334,19 +340,19 @@ class FixtureStore:
                 if old[0]!=payload:
                     self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
                                     (payload,"reconciliation_conflict"))
-                    return "conflict_halted"
-                return "duplicate"
+                    return self._record_operation("net",now_ms,payload,"conflict_halted")
+                return self._record_operation("net",now_ms,payload,"duplicate")
             state=self.state()
             if state is None:
                 self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
                                 (payload,"missing_intent"))
-                return "missing_intent"
+                return self._record_operation("net",now_ms,payload,"missing_intent")
             outcome=assess_flat(state,observation,now_ms)
             seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
             self.db.execute("INSERT INTO fixture_reconciliation VALUES(?,?,?,?)",
                             (observation.observation_id,payload,outcome,seq))
             # Assessment is audit evidence only. Never erase unresolved lifecycle.
-            return outcome
+            return self._record_operation("net",now_ms,payload,outcome)
 
     def confirmed_flat(self):
         """Derived terminal assessment, not a mutation of the event history."""
