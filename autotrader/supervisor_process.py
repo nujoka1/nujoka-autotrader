@@ -20,7 +20,19 @@ def read_bounded(path):
         raw=stream.read(8193)
     if len(raw)>8192:
         raise ValueError("oversized record")
-    return json.loads(raw)
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key]=value
+        return result
+    def reject_constant(value):
+        raise ValueError("nonfinite JSON constant")
+    try:
+        return json.loads(raw,object_pairs_hook=unique,parse_constant=reject_constant)
+    except RecursionError as exc:
+        raise ValueError("excessive JSON nesting") from exc
 
 
 def read_observation(path):
@@ -29,10 +41,9 @@ def read_observation(path):
     return Heartbeat(**data)
 
 
-def publication_fresh(path, now):
-    """Liveness only, never permission to trade."""
+def publication_valid(data, now):
+    """Validate one publication snapshot; liveness only."""
     try:
-        data=read_bounded(path)
         stamp=Clock(**data["clock"])
         return (type(now) is Clock and data["protocol"]=="supervisor_fixture_v1"
                 and data["trading_authorized"] is False and data["halted"] is True
@@ -41,6 +52,13 @@ def publication_fresh(path, now):
                 and 0<=now.utc_ms-stamp.utc_ms<5000
                 and abs((now.utc_ms-stamp.utc_ms)-(now.monotonic_ms-stamp.monotonic_ms))<=1000)
     except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
+def publication_fresh(path, now):
+    try:
+        return publication_valid(read_bounded(path),now)
+    except (OSError,ValueError,TypeError):
         return False
 
 
