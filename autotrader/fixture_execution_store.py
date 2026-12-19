@@ -48,9 +48,9 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=6")
-                self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
-                self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
+                self.db.execute("PRAGMA user_version=7")
+                self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT, receipt_required INTEGER NOT NULL CHECK(receipt_required IN (0,1)))")
+                self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL,0)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
                 self.db.execute("CREATE TABLE fixture_gross (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
@@ -70,7 +70,7 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(6,):
+                if self.db.execute("PRAGMA user_version").fetchone()!=(7,):
                     raise ValueError("unsupported fixture schema version")
                 if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt"}:
                     raise ValueError("incompatible fixture schema")
@@ -190,6 +190,9 @@ class FixtureStore:
         from .risk_receipt import RiskReceipt
         from .execution_intent import from_receipt
         row=self.db.execute("SELECT payload,sha256 FROM fixture_receipt WHERE id=1").fetchone()
+        required=self.db.execute("SELECT receipt_required FROM fixture_execution_v1 WHERE id=1").fetchone()[0]
+        if required not in (0,1) or bool(required)!=(row is not None):
+            raise ValueError("receipt presence mismatch")
         if row is not None:
             if state is None or from_receipt(RiskReceipt(*row),side=state.intent.side)!=state.intent:
                 raise ValueError("receipt intent mismatch")
@@ -206,7 +209,7 @@ class FixtureStore:
                 if from_receipt(receipt,side=intent.side)!=intent:
                     raise ValueError("receipt intent mismatch")
                 self.db.execute("INSERT INTO fixture_receipt VALUES(1,?,?)",(receipt.payload,receipt.sha256))
-            self.db.execute("UPDATE fixture_execution_v1 SET state=? WHERE id=1",(encode(Exposure(intent)),))
+            self.db.execute("UPDATE fixture_execution_v1 SET state=?,receipt_required=? WHERE id=1",(encode(Exposure(intent)),int(receipt is not None)))
 
     def state(self):
         halted,raw=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
