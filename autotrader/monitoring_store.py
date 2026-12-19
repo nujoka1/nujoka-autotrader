@@ -36,7 +36,7 @@ def initialize(directory, config):
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA journal_mode=DELETE")
             with transaction(db):
-                db.execute("PRAGMA user_version=1")
+                db.execute("PRAGMA user_version=2")
                 db.execute("""CREATE TABLE monitoring_control (
                     id INTEGER PRIMARY KEY CHECK(id=1),
                     config BLOB NOT NULL, config_sha256 TEXT NOT NULL,
@@ -47,6 +47,7 @@ def initialize(directory, config):
                     sequence INTEGER NOT NULL CHECK(sequence>=0),
                     execution_id TEXT UNIQUE,
                     payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 8192),
+                    assessment BLOB NOT NULL CHECK(length(assessment) BETWEEN 1 AND 8192),
                     UNIQUE(stream,sequence),
                     CHECK((stream='equity' AND execution_id IS NULL) OR
                           (stream='cost' AND execution_id IS NOT NULL)))""")
@@ -79,7 +80,7 @@ def _replay(directory, config, event=None):
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA trusted_schema=OFF")
             with transaction(db):
-                if db.execute("PRAGMA user_version").fetchone()!=(1,) or db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+                if db.execute("PRAGMA user_version").fetchone()!=(2,) or db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("invalid monitoring database")
                 if db.execute("SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()!=[("table","monitoring_control"),("table","monitoring_events")]:
                     raise ValueError("unexpected schema objects")
@@ -92,6 +93,9 @@ def _replay(directory, config, event=None):
                 state=MonitoringState.initial(config)
                 previous={}
                 seen=set()
+                cost_events=[]
+                from .monitoring_cost_window import assess_window
+                from .risk_receipt import _encode
                 duplicate=False
                 last_assessed=-1
                 payload=event.canonical() if event is not None else None
@@ -110,19 +114,25 @@ def _replay(directory, config, event=None):
                             if assessment.status not in ("within_limits","breached"):
                                 raise ValueError("inconclusive rollover assessment")
                         else:
-                            state,_=advance_equity(config,state,item.observation,item.assessed_ms,previous=prior)
+                            state,assessment=advance_equity(config,state,item.observation,item.assessed_ms,previous=prior)
+                        diagnostic={"status":assessment.status,"reasons":assessment.reasons}
                     else:
                         if item.execution_id in seen:
                             raise ValueError("execution identity reused")
                         state=advance_cost(config,state,item.observation,item.assessed_ms,previous=prior)
                         seen.add(item.execution_id)
+                        cost_events.append(item)
+                        window=assess_window(config,tuple(cost_events),item.assessed_ms)
+                        diagnostic={"status":window.status,"sample_count":window.sample_count,"total_units":window.total_units,"cost_numerator":window.total_cost.numerator,"cost_denominator":window.total_cost.denominator}
                     previous[item.stream]=item.observation
                     last_assessed=item.assessed_ms
-                for ordinal,stream,sequence,execution_id,raw in db.execute("SELECT ordinal,stream,sequence,execution_id,payload FROM monitoring_events ORDER BY ordinal LIMIT 10001"):
+                    return _encode(diagnostic)
+                for ordinal,stream,sequence,execution_id,raw,diagnostic in db.execute("SELECT ordinal,stream,sequence,execution_id,payload,assessment FROM monitoring_events ORDER BY ordinal LIMIT 10001"):
                     item=decode_event(raw)
                     if ordinal!=state.event_count+1 or (stream,sequence,execution_id)!=(item.stream,item.sequence,item.execution_id):
                         raise ValueError("event index mismatch")
-                    advance(item)
+                    if advance(item)!=diagnostic:
+                        raise ValueError("assessment replay mismatch")
                     if event is not None and (stream,sequence)==(event.stream,event.sequence):
                         if raw!=payload:
                             raise ValueError("sequence conflict")
@@ -133,9 +143,9 @@ def _replay(directory, config, event=None):
                     return state,"recovered_halted"
                 if duplicate:
                     return state,"duplicate"
-                advance(event)
-                db.execute("INSERT INTO monitoring_events VALUES(?,?,?,?,?)",
-                           (state.event_count,event.stream,event.sequence,event.execution_id,payload))
+                diagnostic=advance(event)
+                db.execute("INSERT INTO monitoring_events VALUES(?,?,?,?,?,?)",
+                           (state.event_count,event.stream,event.sequence,event.execution_id,payload,diagnostic))
                 db.execute("UPDATE monitoring_control SET state=?,state_sha256=? WHERE id=1",
                            (state.canonical(),state.sha256))
                 return state,"appended"
