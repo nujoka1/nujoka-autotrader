@@ -13,7 +13,15 @@ from datetime import timedelta
 def _encode(value):
     def convert(item):
         if type(item) is Decimal and item.is_finite():
-            return str(item)
+            # Exact canonical coefficient/exponent without context rounding.
+            if item.is_zero():
+                return "0"
+            sign, digits, exponent = item.as_tuple()
+            digits = list(digits)
+            while digits[-1] == 0:
+                digits.pop()
+                exponent += 1
+            return ("-" if sign else "") + "".join(map(str, digits)) + "e" + str(exponent)
         if type(item) is datetime and item.tzinfo is timezone.utc:
             return item.isoformat()
         raise TypeError("unsupported receipt value")
@@ -44,7 +52,7 @@ def record_admission(asof_ms, *, conditions, sessions, calendar, evidence,
     available = sorted((item for item in evidence if item.available_at <= now),
                        key=lambda item: item.candidate_id)
     payload = _encode({
-        "protocol": "risk_admission_fixture_v1",
+        "protocol": "risk_admission_fixture_v2",
         "synthetic_only": True,
         "research_accepted": False,
         "trading_authorized": False,
