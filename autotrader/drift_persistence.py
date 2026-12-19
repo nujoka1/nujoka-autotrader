@@ -1,0 +1,97 @@
+"""Offline fixture journal. Never clears the independent persistent halt."""
+from dataclasses import asdict
+from decimal import Decimal
+import json
+import os
+import stat
+from pathlib import Path
+from .drift_detector import Reference, ReturnObservation, DriftState, advance
+from .drift_registry import write_once
+from .processing_lock import lock
+from .supervisor_interlock import persist_halt, halt_status
+from .monitoring_decode import _pairs, _constant
+
+def record(value):
+    return {k:str(v) if type(v) is Decimal else v for k,v in asdict(value).items()}
+
+def read(root,name):
+    fd=os.open(root/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as src:
+        info=os.fstat(src.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode&0o077:
+            raise ValueError("invalid journal record")
+        data=src.read(8193)
+    if not 1<=len(data)<=8192:
+        raise ValueError("invalid record length")
+    return json.loads(data.decode("utf-8"),object_pairs_hook=_pairs,parse_constant=_constant)
+
+def private_root(directory):
+    root=Path(directory)
+    info=root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        raise ValueError("private journal required")
+    return root
+
+def initialize(directory,reference):
+    if type(reference) is not Reference:
+        raise ValueError("typed reference required")
+    root=Path(directory)
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    root=private_root(root)
+    with lock(root/"drift-journal-owner"):
+        persist_halt(root,"offline_drift_initialization")
+        write_once(root,"reference.json",record(reference))
+    return DriftState(reference)
+
+def _replay(root,reference):
+    if type(reference) is not Reference or halt_status(root)!="persistent_halt":
+        raise ValueError("invalid halted context")
+    if read(root,"reference.json")!=record(reference):
+        raise ValueError("reference mismatch")
+    names=[]
+    for entry in root.iterdir():
+        if entry.name.startswith("return-"):
+            names.append(entry.name)
+            if len(names)>10000:
+                raise ValueError("journal capacity exceeded")
+    state=DriftState(reference)
+    last_now=-1
+    for index,name in enumerate(sorted(names),1):
+        if name!=f"return-{index:05d}.json":
+            raise ValueError("journal gap")
+        item=read(root,name)
+        if type(item) is not dict or set(item)!={"observation","now_ms","first_alarm"}:
+            raise ValueError("invalid journal envelope")
+        fields=dict(item["observation"])
+        fields["net_r"]=Decimal(fields["net_r"])
+        obs=ReturnObservation(**fields)
+        if record(obs)!=item["observation"] or item["now_ms"]<last_now:
+            raise ValueError("journal chronology or encoding mismatch")
+        state=advance(state,obs,item["now_ms"])
+        if state.first_alarm!=item["first_alarm"]:
+            raise ValueError("alarm replay mismatch")
+        last_now=item["now_ms"]
+    return state,last_now
+
+def recover(directory,reference):
+    root=private_root(directory)
+    with lock(root/"drift-journal-owner"):
+        return _replay(root,reference)[0]
+
+def append(directory,reference,observation,now_ms):
+    root=private_root(directory)
+    with lock(root/"drift-journal-owner"):
+        state,last_now=_replay(root,reference)
+        if type(observation) is not ReturnObservation:
+            raise ValueError("typed return required")
+        for prior in state.observations:
+            if prior.execution_id==observation.execution_id:
+                if prior==observation:
+                    return state,"duplicate"
+                raise ValueError("execution conflict")
+        if now_ms<last_now:
+            raise ValueError("assessment clock regression")
+        updated=advance(state,observation,now_ms)
+        write_once(root,f"return-{len(updated.observations):05d}.json",
+                   {"observation":record(observation),"now_ms":now_ms,"first_alarm":updated.first_alarm})
+        return updated,"appended"
