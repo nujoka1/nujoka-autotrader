@@ -287,3 +287,56 @@ class ChronologicalFixtureTests(unittest.TestCase):
             with FixtureStore(path,recover=True) as store:
                 self.assertEqual(recover(root,config),(state,"recovered_halted"))
                 self.assertTrue(store.state().halted)
+
+    def test_actual_monitoring_interruption_recovery(self):
+        from unittest.mock import patch
+        from decimal import Decimal as D
+        from autotrader.chronological_fixture import record_fixture_monitoring,inspect_fixture_monitoring
+        from autotrader.monitoring_contract import MonitoringConfig
+        from autotrader.monitoring_event import MonitoringEvent
+        from autotrader.monitoring_store import initialize,recover
+        from autotrader.stand_down_baselines import EquityBaseline,CostBaseline,DAY_MS
+        from autotrader.stand_down_observations import ObservationStamp,EquityObservation
+        from autotrader.supervisor_runtime import publish
+        from autotrader.supervisor_interlock import halt_status
+        for stage in ("before_append","after_append","complete"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as root:
+                args=inputs()
+                day=NOW//DAY_MS*DAY_MS
+                h="a"*64
+                config=MonitoringConfig(args["risk_policy"],EquityBaseline("fixture",day,D(100),D(100),day,h),
+                    CostBaseline("fixture",h,D(".0002"),20,day-DAY_MS,day-1,day,h))
+                initialize(root,config)
+                initial,_=recover(root,config)
+                path=Path(root)/"fixture.db"
+                stamp=NOW+1
+                event=MonitoringEvent(EquityObservation(ObservationStamp("fixture",1,stamp,stamp,h),D(98),True,True),stamp)
+                with FixtureStore(path) as store:
+                    start=start_fixture(store,NOW,side=1,**args)
+                    if stage=="before_append":
+                        with patch("autotrader.monitoring_store.append",side_effect=OSError("injected append failure")):
+                            with self.assertRaises(OSError):
+                                record_fixture_monitoring(root,store,start,config,event,asof_ms=stamp)
+                    elif stage=="after_append":
+                        def fault(target,data):
+                            if data.get("status")=="complete":
+                                raise OSError("injected completion failure")
+                            publish(target,data)
+                        with patch("autotrader.cross_store_receipt.publish",side_effect=fault):
+                            with self.assertRaises(OSError):
+                                record_fixture_monitoring(root,store,start,config,event,asof_ms=stamp)
+                    else:
+                        record_fixture_monitoring(root,store,start,config,event,asof_ms=stamp)
+                receipt=Path(root)/"cross-store-monitoring.json"
+                before=receipt.read_bytes()
+                with FixtureStore(path,recover=True) as store:
+                    actual,_=recover(root,config)
+                    self.assertEqual(actual==initial,stage=="before_append")
+                    expected={"before_append":"pending_prior_consistent","after_append":"pending_state_changed","complete":"complete_consistent_halted"}[stage]
+                    self.assertEqual(inspect_fixture_monitoring(root,store,start,config),expected)
+                    self.assertEqual(receipt.read_bytes(),before)
+                    if stage!="complete":
+                        with self.assertRaises(ValueError):
+                            record_fixture_monitoring(root,store,start,config,event,asof_ms=stamp)
+                    self.assertTrue(store.state().halted)
+                    self.assertEqual(halt_status(root),"persistent_halt")
