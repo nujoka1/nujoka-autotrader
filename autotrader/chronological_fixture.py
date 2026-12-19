@@ -146,3 +146,28 @@ def record_fixture_monitoring(directory,store,start,config,event,*,asof_ms):
                            event_payload=event.canonical(),prior_sha256=prior.sha256,
                            operation_seq=checkpoint,append_verified=append_verified)
         return result[0]
+
+def inspect_fixture_monitoring(directory,store,start,config):
+    """Recover actual monitoring evidence and inspect its association; never rearm."""
+    from .monitoring_contract import MonitoringConfig
+    from .monitoring_store import recover
+    from .cross_store_receipt import inspect_monitoring_receipt
+    if (type(store) is not FixtureStore or type(start) is not FixtureStart
+            or start.intent is None or type(config) is not MonitoringConfig):
+        raise ValueError("invalid monitoring recovery context")
+    with store.transaction():
+        state=store.state()
+        if state is None or state.intent!=start.intent:
+            raise ValueError("intent mismatch")
+        row=store.db.execute("SELECT sha256 FROM fixture_receipt WHERE id=1").fetchone()
+        if row is None or row[0]!=start.receipt_sha256:
+            raise ValueError("missing admission evidence")
+        store._verify_receipt(state)
+        store._verify_operations(state)
+        checkpoint=store.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_operations").fetchone()[0]
+        recovered,status=recover(directory,config)
+        if status!="recovered_halted":
+            raise ValueError("monitoring recovery not halted")
+        return inspect_monitoring_receipt(directory,receipt_sha256=start.receipt_sha256,
+            intent_id=start.intent.intent_id,config_sha256=config.sha256,
+            current_sha256=recovered.sha256,operation_seq=checkpoint)
