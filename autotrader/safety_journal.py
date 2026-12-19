@@ -97,3 +97,28 @@ def append(directory,clock,assessment):
         finally:
             os.close(fd)
         return count+1,row["sha256"]
+
+def validate_snapshot(directory):
+    """Read-only consistency check; never repairs or authorizes execution."""
+    from .supervisor_interlock import halt_status
+    directory=Path(directory)
+    root=directory/"safety-journal"
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError("missing journal")
+    with lock(directory/"integrated-safety-owner"):
+        with lock(root/"owner"):
+            if halt_status(directory)!="persistent_halt":
+                raise ValueError("missing halt evidence")
+            count,head,_=_replay(root)
+            if not count:
+                raise ValueError("empty journal")
+            row=read_bounded(root/f"{count:08d}.json")
+            p=row["payload"]
+            expected={"protocol":"integrated_safety_fixture_v1",
+                      "clock":p["clock"],"assessment":p["assessment"],
+                      "journal_sequence":count,"journal_sha256":head,
+                      "trading_authorized":False,"flatten_authorized":False}
+            actual=read_bounded(directory/"integrated-safety.json")
+            if encode(actual)!=encode(expected):
+                raise ValueError("snapshot journal mismatch")
+            return count,head
