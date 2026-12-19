@@ -48,9 +48,12 @@ def record_safety(directory,store,now,snapshot,policy):
         persist_halt(directory,"integrated_safety_diagnostic")
         with lock(directory/"integrated-safety-owner"):
             result=assess_safety(directory,store,now,snapshot,policy)
+            from .safety_journal import append
+            sequence,head=append(directory,now,result)
             publish(directory/"integrated-safety.json",{
                 "protocol":"integrated_safety_fixture_v1",
                 "clock":asdict(now),"assessment":asdict(result),
+                "journal_sequence":sequence,"journal_sha256":head,
                 "trading_authorized":False,"flatten_authorized":False,
             })
             return result
