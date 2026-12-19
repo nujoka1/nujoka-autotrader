@@ -248,3 +248,42 @@ class ChronologicalFixtureTests(unittest.TestCase):
                     self.assertFalse(result.flatten_authorized)
                     self.assertEqual(halt_status(root),"persistent_halt")
                     self.assertEqual(validate_snapshot(root)[0],1)
+
+    def test_fixture_monitoring_equity_and_cost(self):
+        import sqlite3,json
+        from decimal import Decimal as D
+        from autotrader.chronological_fixture import record_fixture_monitoring
+        from autotrader.monitoring_contract import MonitoringConfig
+        from autotrader.monitoring_event import MonitoringEvent
+        from autotrader.monitoring_store import initialize,recover
+        from autotrader.stand_down_baselines import EquityBaseline,CostBaseline,DAY_MS
+        from autotrader.stand_down_observations import ObservationStamp,EquityObservation,CostObservation
+        from autotrader.supervisor_interlock import halt_status
+        with tempfile.TemporaryDirectory() as root:
+            args=inputs()
+            day=NOW//DAY_MS*DAY_MS
+            h="a"*64
+            config=MonitoringConfig(args["risk_policy"],EquityBaseline("fixture",day,D(100),D(100),day,h),
+                CostBaseline("fixture",h,D(".0002"),20,day-DAY_MS,day-1,day,h))
+            initialize(root,config)
+            path=Path(root)/"fixture.db"
+            with FixtureStore(path) as store:
+                start=start_fixture(store,NOW,side=1,**args)
+                for seq,value in ((1,110),(2,98)):
+                    stamp=NOW+seq
+                    event=MonitoringEvent(EquityObservation(ObservationStamp("fixture",seq,stamp,stamp,h),D(value),True,True),stamp)
+                    state,status=record_fixture_monitoring(root,store,start,config,event,asof_ms=stamp)
+                    self.assertEqual(status,"appended")
+                self.assertEqual(state.baseline.peak_equity,D(110))
+                for seq in range(1,21):
+                    stamp=NOW+2+seq
+                    event=MonitoringEvent(CostObservation(ObservationStamp("fixture",seq,stamp,stamp,h),"cost-"+str(seq),1000,D(".4"),h),stamp)
+                    state,status=record_fixture_monitoring(root,store,start,config,event,asof_ms=stamp)
+                with sqlite3.connect(Path(root)/"monitoring.sqlite") as db:
+                    diagnostics=[json.loads(row[0]) for row in db.execute("SELECT assessment FROM monitoring_events ORDER BY ordinal")]
+                self.assertEqual(diagnostics[1]["status"],"breached")
+                self.assertEqual(diagnostics[-1]["status"],"cost_breach")
+                self.assertEqual(halt_status(root),"persistent_halt")
+            with FixtureStore(path,recover=True) as store:
+                self.assertEqual(recover(root,config),(state,"recovered_halted"))
+                self.assertTrue(store.state().halted)
