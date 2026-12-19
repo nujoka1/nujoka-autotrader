@@ -14,7 +14,7 @@ from .research_admission import DEVELOPMENT_START,DEVELOPMENT_END
 EPOCH=datetime(1970,1,1,tzinfo=timezone.utc)
 START_MS=(DEVELOPMENT_START-EPOCH)//timedelta(milliseconds=1)
 END_MS=(DEVELOPMENT_END-EPOCH)//timedelta(milliseconds=1)
-PROTOCOL="market_condition_fixture_v1"
+PROTOCOL="market_condition_fixture_v2"
 
 
 @dataclass(frozen=True)
@@ -120,6 +120,7 @@ class ConditionObservation:
     jump_reference_atr_ratio:Ratio|None
     data_issues:tuple[str,...]
     stress_flags:tuple[str,...]
+    quote:TimedQuote|None=None
 
     @property
     def trading_authorized(self):
@@ -270,4 +271,4 @@ class MarketConditions:
         return ConditionObservation(now_ms,POLICY_SHA256,status,band,vol_ratio,recent_atr,
                     reference_atr,recent_bps,len(self._ranges),bar_age,bar_delay,
                     quote_age,receipt_age,spread,self._prior_median,self._prior_count,
-                    spread_ratio,self._receipt_gap,self._jump_x2,jump_ratio,tuple(issues),tuple(stress))
+                    spread_ratio,self._receipt_gap,self._jump_x2,jump_ratio,tuple(issues),tuple(stress),self._quote)
