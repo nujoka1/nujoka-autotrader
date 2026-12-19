@@ -58,3 +58,17 @@ class SupervisorHealthTests(unittest.TestCase):
             result=assess(self.clock,beat)
             self.assertFalse(result.trading_authorized)
             self.assertEqual(result.healthy,beat is self.beat)
+
+    def test_future_at_source_even_when_now_catches_up(self):
+        beat=replace(self.beat,quote_utc_ms=BASE+100)
+        self.assertIn("quote_stale_or_future",assess(self.now(200),beat).reasons)
+
+    def test_interheartbeat_clock_discontinuity(self):
+        for skew in (1000,1001):
+            with self.subTest(skew=skew):
+                clock=Clock(BOOT,200100,BASE+100+skew)
+                beat=Heartbeat(clock,2,200100,clock.utc_ms)
+                health=assess(clock,beat,self.beat)
+                self.assertEqual(health.healthy,skew<=1000)
+                self.assertEqual(health.reconciliation_required,skew>1000)
+                self.assertEqual("heartbeat_clock_discontinuity" in health.reasons,skew>1000)
