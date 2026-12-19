@@ -41,3 +41,36 @@ def publish_monitoring(directory, *, receipt_sha256, intent_id, config_sha256,
         result_sha256=digest(result)
         publish(path,dict(request,status="complete",result_sha256=result_sha256))
         return result_sha256
+
+def inspect_monitoring_receipt(directory, *, receipt_sha256, intent_id,
+                               config_sha256, current_sha256, operation_seq):
+    """Read-only diagnostic of receipt association; pending never implies completion."""
+    root=Path(directory)
+    identity={"receipt_sha256":digest(receipt_sha256),"intent_id":digest(intent_id),
+              "config_sha256":digest(config_sha256)}
+    digest(current_sha256)
+    if type(operation_seq) is not int or operation_seq<0:
+        raise ValueError("invalid checkpoint")
+    with lock(root/"cross-store-owner"):
+        path=root/"cross-store-monitoring.json"
+        if not path.exists() or path.is_symlink():
+            raise ValueError("missing or unsafe cross-store receipt")
+        row=read_bounded(path)
+        common={"protocol","receipt_sha256","intent_id","config_sha256","prior_sha256",
+                "operation_seq","request_sha256","trading_authorized","flatten_authorized","status"}
+        if (type(row) is not dict or row.get("protocol")!="cross_store_monitoring_v1"
+                or any(row.get(k)!=v for k,v in identity.items())
+                or row.get("trading_authorized") is not False
+                or row.get("flatten_authorized") is not False
+                or type(row.get("operation_seq")) is not int
+                or not 0<=row["operation_seq"]<=operation_seq):
+            raise ValueError("invalid receipt association")
+        digest(row.get("request_sha256"))
+        prior=digest(row.get("prior_sha256"))
+        if row.get("status")=="pending" and set(row)==common:
+            return "pending_prior_consistent" if current_sha256==prior else "pending_state_changed"
+        if row.get("status")=="complete" and set(row)==common|{"result_sha256"}:
+            if digest(row["result_sha256"])!=current_sha256:
+                raise ValueError("monitoring checkpoint mismatch")
+            return "complete_consistent_halted"
+        raise ValueError("invalid receipt status")
