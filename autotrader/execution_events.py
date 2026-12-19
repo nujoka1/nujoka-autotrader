@@ -47,6 +47,16 @@ class Exposure:
                 or type(self.halted) is not bool
                 or self.state not in ("pending","rejected","open_unprotected","protected","closing","unknown","closed")):
             raise ValueError("invalid exposure state")
+        if self.state in ("pending","rejected") and (self.filled or self.closed or self.protected or self.stop_id is not None):
+            raise ValueError("unfilled state contains exposure")
+        if self.state=="closed" and (self.open_units or self.protected or self.stop_id is not None):
+            raise ValueError("closed state contains exposure")
+        if self.state in ("open_unprotected","closing","unknown") and not self.halted:
+            raise ValueError("unsafe state requires halt")
+        if self.state=="open_unprotected" and (self.open_units<=0 or self.protected>=self.open_units):
+            raise ValueError("invalid unprotected exposure")
+        if bool(self.protected)!=(self.stop_id is not None):
+            raise ValueError("protection identity mismatch")
         if self.state=="protected" and (self.protected!=self.open_units or not self.stop_id or self.open_units<=0):
             raise ValueError("invalid protected state")
         if self.stop_id is not None:
