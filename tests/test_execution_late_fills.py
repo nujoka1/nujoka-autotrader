@@ -25,5 +25,13 @@ class LateFillTests(unittest.TestCase):
     def test_overfill_requires_reconciliation(self):
         s=self.event(Exposure(self.intent),"unknown")
         s=self.event(s,"fill",600)
-        with self.assertRaises(ValueError):
-            self.event(s,"fill",500)
+        s=self.event(s,"fill",500)
+        self.assertEqual((s.open_units,s.state,s.halted),(1100,"unknown",True))
+    def test_fill_after_rejection(self):
+        s=self.event(Exposure(self.intent),"reject")
+        s=self.event(s,"fill",100)
+        self.assertEqual((s.open_units,s.state,s.halted),(100,"unknown",True))
+    def test_fill_after_closed(self):
+        s=Exposure(self.intent,filled=600,closed=600,state="closed",halted=True)
+        s=self.event(s,"fill",100)
+        self.assertEqual((s.open_units,s.state,s.halted),(100,"unknown",True))
