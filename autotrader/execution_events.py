@@ -42,13 +42,13 @@ class Exposure:
     def __post_init__(self):
         if (type(self.intent) is not ExecutionIntent
                 or any(type(v) is not int for v in (self.filled,self.closed,self.protected))
-                or not 0<=self.closed<=self.filled<=100_000_000
-                or not 0<=self.protected<=self.filled-self.closed
+                or not 0<=self.closed<=100_000_000 or not 0<=self.filled<=100_000_000
+                or not 0<=self.protected<=max(0,self.filled-self.closed)
                 or type(self.halted) is not bool
                 or self.state not in ("pending","rejected","open_unprotected","protected","closing","unknown","closed")):
             raise ValueError("invalid exposure state")
-        if self.filled>self.intent.units and (self.state!="unknown" or not self.halted):
-            raise ValueError("overfill requires unknown halted state")
+        if (self.filled>self.intent.units or self.closed>self.filled) and (self.state!="unknown" or not self.halted):
+            raise ValueError("abnormal exposure requires unknown halted state")
         if self.state in ("pending","rejected") and (self.filled or self.closed or self.protected or self.stop_id is not None):
             raise ValueError("unfilled state contains exposure")
         if self.state=="closed" and (self.open_units or self.protected or self.stop_id is not None):
@@ -69,6 +69,10 @@ class Exposure:
         return self.filled-self.closed
 
     @property
+    def directional_units(self):
+        return self.intent.side*self.open_units
+
+    @property
     def trading_authorized(self):
         return False
 
@@ -80,14 +84,13 @@ def reduce_event(state, event):
         raise ValueError("intent mismatch")
     kind=event.kind
     # Execution facts are not new order instructions. Preserve late entry fills
-    # within the fixture quantity contract without clearing uncertainty.
+    # without clearing uncertainty.
     if kind=="fill" and (state.state in ("closing","unknown","rejected","closed") or state.filled+event.units>state.intent.units):
         total=state.filled+event.units
         return replace(state,filled=total,state="unknown",halted=True)
-    if kind=="close_fill" and state.state=="unknown":
-        if event.units>state.open_units:
-            raise ValueError("overclose requires external reconciliation")
-        return replace(state,closed=state.closed+event.units,protected=0,stop_id=None,halted=True)
+    if kind=="close_fill" and state.state in ("unknown","closing"):
+        return replace(state,closed=state.closed+event.units,protected=0,stop_id=None,
+                       state="unknown" if state.state=="unknown" or event.units>=state.open_units else "closing",halted=True)
     if state.state in ("rejected","closed","unknown"):
         raise ValueError("terminal or reconciliation required")
     if kind=="unknown":
