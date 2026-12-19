@@ -10,6 +10,7 @@ from pathlib import Path
 from .execution_intent import ExecutionIntent
 from .execution_events import Exposure, ExecutionEvent, reduce_event
 from .fixture_reconciliation import FlatObservation, assess_flat
+from .gross_reconciliation import GrossObservation, assess_gross_flat
 
 
 def encode(value):
@@ -47,10 +48,11 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=4")
+                self.db.execute("PRAGMA user_version=5")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT)")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
+                self.db.execute("CREATE TABLE fixture_gross (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
         except BaseException:
@@ -67,9 +69,9 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(4,):
+                if self.db.execute("PRAGMA user_version").fetchone()!=(5,):
                     raise ValueError("unsupported fixture schema version")
-                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation"}:
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
                     raise ValueError("database integrity failure")
@@ -113,6 +115,63 @@ class FixtureStore:
             expected=assess_flat(state,observation,now) if state is not None else "missing_intent"
             if expected!=outcome:
                 raise ValueError("reconciliation replay mismatch")
+
+        for oid,payload,outcome,seq in self.db.execute("SELECT observation_id,payload,outcome,event_seq FROM fixture_gross"):
+            data=json.loads(payload)
+            fields=data["inventory"]
+            inventory=GrossObservation(FlatObservation(**fields["observation"]),
+                                       fields["long_units"],fields["short_units"],fields["inventory_complete"])
+            now=data["now_ms"]
+            if (oid!=inventory.observation.observation_id or seq not in checkpoints
+                    or checkpoints[seq] is None or type(now) is not int
+                    or self._gross_payload(inventory,now)!=payload
+                    or assess_gross_flat(checkpoints[seq],inventory,now)!=outcome):
+                raise ValueError("gross reconciliation replay mismatch")
+
+    @staticmethod
+    def _gross_payload(inventory,now_ms):
+        return json.dumps({"inventory":asdict(inventory),"now_ms":now_ms},
+                          sort_keys=True,separators=(",",":"),allow_nan=False)
+
+    def reconcile_gross(self,inventory,now_ms):
+        if type(inventory) is not GrossObservation or type(now_ms) is not int:
+            raise ValueError("typed gross reconciliation required")
+        payload=self._gross_payload(inventory,now_ms)
+        oid=inventory.observation.observation_id
+        with self.transaction():
+            self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+            old=self.db.execute("SELECT payload FROM fixture_gross WHERE observation_id=?",(oid,)).fetchone()
+            if old and old[0]==payload:
+                return "duplicate"
+            state=self.state()
+            if old or state is None:
+                self.db.execute("INSERT INTO fixture_rejections(payload,reason) VALUES(?,?)",
+                                (payload,"gross_conflict_or_missing_intent"))
+                return "invalid_halted"
+            outcome=assess_gross_flat(state,inventory,now_ms)
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            self.db.execute("INSERT INTO fixture_gross VALUES(?,?,?,?)",(oid,payload,outcome,seq))
+            return outcome
+
+    def fresh_gross_flat(self,now_ms):
+        if type(now_ms) is not int or now_ms<0:
+            return False
+        with self.transaction():
+            state=self.state()
+            if state is None or self.db.execute("SELECT 1 FROM fixture_rejections LIMIT 1").fetchone():
+                return False
+            seq=self.db.execute("SELECT COALESCE(MAX(seq),0) FROM fixture_events").fetchone()[0]
+            latest=None
+            for payload,outcome in self.db.execute("SELECT payload,outcome FROM fixture_gross WHERE event_seq=? ORDER BY rowid",(seq,)):
+                data=json.loads(payload)
+                f=data["inventory"]
+                g=GrossObservation(FlatObservation(**f["observation"]),f["long_units"],f["short_units"],f["inventory_complete"])
+                if (outcome!="synthetic_gross_flat_consistent"
+                        or assess_gross_flat(state,g,data["now_ms"])!=outcome
+                        or (latest is not None and g.observation.observed_ms<latest.observation.observed_ms)):
+                    return False
+                latest=g
+            return latest is not None and assess_gross_flat(state,latest,now_ms)=="synthetic_gross_flat_consistent"
 
     @contextmanager
     def transaction(self):
