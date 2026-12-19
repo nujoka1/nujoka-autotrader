@@ -292,7 +292,9 @@ class FixtureStore:
             actual={oid:(p,o,s) for oid,p,o,s in self.db.execute("SELECT observation_id,payload,outcome,event_seq FROM "+table)}
             if actual!=observations[kind]:
                 raise ValueError("observation projection mismatch")
-        if replace(replay,halted=True)!=state:
+        # Recovery may add a halt independently of the operation stream.
+        # Never permit a persisted state to clear a halt required by replay.
+        if (replay.halted and not state.halted) or replace(replay,halted=state.halted)!=state:
             raise ValueError("operation exposure mismatch")
 
     def _verify_availability(self,state):
