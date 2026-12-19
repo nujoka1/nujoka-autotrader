@@ -62,7 +62,7 @@ def apply_sequence(store,start,events,*,asof_ms):
         raise ValueError("missing admission evidence")
     store._verify_receipt(state)
     previous=json.loads(row[0])["admission"]["asof_ms"]
-    last=store.db.execute("SELECT MAX(available_ms) FROM fixture_availability").fetchone()[0]
+    last=store.db.execute("SELECT MAX(available_ms) FROM fixture_operations").fetchone()[0]
     if last is not None:
         previous=max(previous,last)
     if asof_ms<previous:
@@ -91,3 +91,21 @@ def reconcile_inventory(store,start,inventory,*,available_ms,asof_ms):
         raise ValueError("missing admission evidence")
     store._verify_receipt(state)
     return store.reconcile_gross(inventory,available_ms)
+
+def assess_fixture_safety(directory,store,start,now,snapshot,policy):
+    """Bind the deny-only supervisor diagnostic to a persisted fixture intent."""
+    from .supervisor_health import Clock
+    from .integrated_safety import record_safety
+    if type(store) is not FixtureStore or type(start) is not FixtureStart or start.intent is None or type(now) is not Clock:
+        raise ValueError("invalid safety context")
+    with store.transaction():
+        state=store.state()
+        if state is None or state.intent!=start.intent:
+            raise ValueError("intent mismatch")
+        row=store.db.execute("SELECT sha256 FROM fixture_receipt WHERE id=1").fetchone()
+        if row is None or row[0]!=start.receipt_sha256:
+            raise ValueError("missing admission evidence")
+        store._verify_receipt(state)
+        store._check_observation_clock(now.utc_ms)
+        store._verify_operations(state)
+    return record_safety(directory,store,now,snapshot,policy)
