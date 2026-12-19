@@ -286,6 +286,14 @@ class ChronologicalFixtureTests(unittest.TestCase):
                 self.assertEqual(halt_status(root),"persistent_halt")
             with FixtureStore(path,recover=True) as store:
                 self.assertEqual(recover(root,config),(state,"recovered_halted"))
+                from autotrader.monitoring_store import recover_checkpoint
+                for count in (0,1,2,21,22):
+                    prior,current=recover_checkpoint(root,config,count)
+                    self.assertEqual(prior.event_count,count)
+                    self.assertEqual(current,state)
+                for count in (-1,True,23,10001):
+                    with self.assertRaises(ValueError):
+                        recover_checkpoint(root,config,count)
                 self.assertTrue(store.state().halted)
 
     def test_actual_monitoring_interruption_recovery(self):
