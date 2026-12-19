@@ -14,6 +14,16 @@ class ReferenceEstimate:
     residual_scale: float
     last: float
 
+    def __post_init__(self):
+        fields=(self.mean,self.marginal_scale,self.phi,self.long_run_scale,self.residual_scale,self.last)
+        if any(type(x) not in (int,float) or abs(x)>1e13 or not math.isfinite(x) for x in fields):
+            raise ValueError("invalid reference parameters")
+        if abs(self.phi)>PHI_LIMIT or min(self.marginal_scale,self.long_run_scale,self.residual_scale)<=0:
+            raise ValueError("invalid reference scale or dependence")
+        expected=self.marginal_scale*math.sqrt((1+self.phi)/(1-self.phi))
+        if not math.isclose(self.long_run_scale,expected,rel_tol=1e-12,abs_tol=0):
+            raise ValueError("inconsistent long-run scale")
+
     @property
     def trading_authorized(self):
         return False
@@ -26,7 +36,7 @@ def estimate(values):
     """
     if type(values) is not tuple or len(values)!=REFERENCE_SIZE:
         raise ValueError("exactly 500 reference observations required")
-    if any(type(x) not in (float,int) or not math.isfinite(x) or abs(x)>1e12 for x in values):
+    if any(type(x) not in (float,int) or abs(x)>1e12 or not math.isfinite(x) for x in values):
         raise ValueError("invalid reference value")
     mean=math.fsum(values)/REFERENCE_SIZE
     centered=tuple(x-mean for x in values)
@@ -48,7 +58,7 @@ def standardize(reference,values,family):
         raise ValueError("invalid reference or family")
     if type(values) is not tuple or len(values)!=200:
         raise ValueError("complete monitoring path required")
-    if any(type(x) not in (float,int) or not math.isfinite(x) or abs(x)>1e12 for x in values):
+    if any(type(x) not in (float,int) or abs(x)>1e12 or not math.isfinite(x) for x in values):
         raise ValueError("invalid monitoring value")
     if family=="A":
         result=tuple((x-reference.mean)/reference.long_run_scale for x in values)
