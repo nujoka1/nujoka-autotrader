@@ -66,9 +66,20 @@ def reduce_event(state, event):
         raise ValueError("typed fixture required")
     if event.intent_id != state.intent.intent_id:
         raise ValueError("intent mismatch")
+    kind=event.kind
+    # Execution facts are not new order instructions. Preserve late entry fills
+    # within the fixture quantity contract without clearing uncertainty.
+    if kind=="fill" and state.state in ("closing","unknown"):
+        total=state.filled+event.units
+        if total>state.intent.units:
+            raise ValueError("overfill requires external reconciliation")
+        return replace(state,filled=total,state="unknown",halted=True)
+    if kind=="close_fill" and state.state=="unknown":
+        if event.units>state.open_units:
+            raise ValueError("overclose requires external reconciliation")
+        return replace(state,closed=state.closed+event.units,protected=0,stop_id=None,halted=True)
     if state.state in ("rejected","closed","unknown"):
         raise ValueError("terminal or reconciliation required")
-    kind=event.kind
     if kind=="unknown":
         return replace(state,state="unknown",halted=True)
     if kind=="reject" and state.state=="pending" and state.filled==0:
