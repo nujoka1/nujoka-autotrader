@@ -41,17 +41,18 @@ def record_decision(asof_ms, *, conditions, sessions, calendar, evidence, policy
     """
     if (type(evidence) is not tuple or len(evidence) > 1000
             or not all(type(item) is OpportunityEvidence for item in evidence)
-            or len({item.candidate_id for item in evidence}) != len(evidence)
             or type(policy) is not OpportunityPolicy):
         raise ValueError("invalid receipt inputs")
     ordered = tuple(sorted(evidence, key=lambda item: item.candidate_id))
-    decision = decide(asof_ms, conditions=conditions, sessions=sessions,
-                      calendar=calendar, evidence=ordered, policy=policy)
     # Do not serialize unavailable candidate payloads into historical receipts.
     from .market_conditions import EPOCH
     from datetime import timedelta
     now = EPOCH + timedelta(milliseconds=asof_ms)
     available = tuple(item for item in ordered if item.available_at <= now)
+    if len({item.candidate_id for item in available}) != len(available):
+        raise ValueError("duplicate available candidate identity")
+    decision = decide(asof_ms, conditions=conditions, sessions=sessions,
+                      calendar=calendar, evidence=available, policy=policy)
     payload = _encode({
         "protocol": PROTOCOL,
         "synthetic_only": True,
