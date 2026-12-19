@@ -13,7 +13,12 @@ def encode(value):
 
 
 class FixtureStore:
-    def __init__(self,path):
+    def __init__(self,path,*,recover=False):
+        if type(recover) is not bool:
+            raise ValueError("invalid recovery flag")
+        if recover:
+            self._recover(path)
+            return
         # Fresh dedicated database only in this increment; recovery is separate.
         with Path(path).open("xb"):
             pass
@@ -26,6 +31,41 @@ class FixtureStore:
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL)")
                 self.db.execute("CREATE TABLE fixture_rejections (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL, reason TEXT NOT NULL)")
                 self.db.execute("CREATE TABLE fixture_events (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _recover(self,path):
+        p=Path(path)
+        if p.is_symlink() or not p.is_file():
+            raise ValueError("existing regular fixture database required")
+        self.db=sqlite3.connect(p.resolve().as_uri()+"?mode=rw",uri=True,
+                                isolation_level=None,timeout=5)
+        try:
+            self.db.execute("PRAGMA synchronous=FULL")
+            with self.transaction():
+                tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if tables!={"fixture_execution_v1","fixture_events","fixture_rejections"}:
+                    raise ValueError("incompatible fixture schema")
+                if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+                    raise ValueError("database integrity failure")
+                self.db.execute("UPDATE fixture_execution_v1 SET halted=1 WHERE id=1")
+            # Halt is committed before attempting reconstruction.
+            with self.transaction():
+                saved=self.state()
+                rows=self.db.execute("SELECT event_id,payload FROM fixture_events ORDER BY seq")
+                if saved is None:
+                    if rows.fetchone() is not None:
+                        raise ValueError("events without intent")
+                    return
+                replay=Exposure(saved.intent)
+                for event_id,payload in rows:
+                    event=ExecutionEvent(**json.loads(payload))
+                    if event.event_id!=event_id or encode(event)!=payload:
+                        raise ValueError("event identity or encoding mismatch")
+                    replay=reduce_event(replay,event)
+                if replace(replay,halted=True)!=saved:
+                    raise ValueError("exposure replay mismatch")
         except BaseException:
             self.db.close()
             raise
