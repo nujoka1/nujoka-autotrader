@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
 from .processing_lock import lock as acquisition_lock
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -62,13 +62,46 @@ def validate(path,start,stop):
     return dict(sha256=digest.hexdigest(),bytes=path.stat().st_size,ticks=count,first=first.isoformat(),last=previous.isoformat(),same_timestamp_rows=duplicates,max_gap_ms=max_gap_ms,observed_dates=sorted(days),timezone="unconfirmed",calendar_reconciled=False)
 
 class QdmFailure(RuntimeError):
-    pass
+    def __init__(self, message, *, license_unreachable=False):
+        super().__init__(message)
+        self.license_unreachable = license_unreachable
+
+
+LICENSE_RETRY_DELAYS = (60, 120, 300, 600, 900)
+_LICENSE_EXIT = (
+    "Cannot reach license server after retries.",
+    "Exit app - Cannot verify license - the license server is unreachable. "
+    "Please check your internet connection and try again.",
+)
+
+
+def license_server_unreachable(returncode, output):
+    """Recognize only the observed QDM startup connectivity failure."""
+    return (returncode == 1 and isinstance(output, str)
+            and tuple(output.strip().splitlines()[-2:]) == _LICENSE_EXIT)
+
+
+def retry_license_failure(operation, phase, *, safe_to_retry=lambda: True):
+    """Retry normal QDM license verification, not other failures."""
+    for delay in (*LICENSE_RETRY_DELAYS, None):
+        try:
+            return operation()
+        except QdmFailure as exc:
+            if (not exc.license_unreachable or delay is None
+                    or not safe_to_retry()):
+                raise
+            print(f"QDM {phase}: license server unreachable; "
+                  f"retrying in {delay} seconds", flush=True)
+            sleep(delay)
+            if not safe_to_retry():
+                raise
 
 def invoke(qdm,args,log):
     phase=args[1]
     start=monotonic()
     print("QDM",phase,"started",flush=True)
     with log.open("ab") as f:
+        attempt_offset = f.tell()
         # Inherit the acquisition lock through the direct QDM child so a
         # killed parent cannot release it while that child is still active.
         inherited=tuple(_ACTIVE_LOCK_FDS)
@@ -88,7 +121,14 @@ def invoke(qdm,args,log):
                         child.wait()
                     raise
     if rc:
-        raise QdmFailure("QDM failed (exit "+str(rc)+"); inspect "+str(log))
+        # qdm.log is append-only. Never classify a new failure using an
+        # earlier attempt's license-server message.
+        with log.open("rb") as f:
+            end = f.seek(0, os.SEEK_END)
+            f.seek(max(attempt_offset, end - 16384))
+            output = f.read(16384).decode("utf-8", errors="replace")
+        raise QdmFailure("QDM failed (exit "+str(rc)+"); inspect "+str(log),
+                         license_unreachable=license_server_unreachable(rc, output))
     print("QDM",phase,"finished",round(monotonic()-start),"seconds",flush=True)
 
 _ACTIVE_LOCK_FDS=[]
@@ -158,10 +198,20 @@ def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_u
     stage.mkdir(exist_ok=False)
     args=["symbols="+symbol,"datefrom="+start.strftime("%Y.%m.%d"),"dateto="+stop.strftime("%Y.%m.%d")]
     log=folder/"qdm.log"
-    invoke(qdm,["-data","action=update",*args,"overwrite=false"],log)
+    def run_phase(command):
+        if symbol == "EURUSD":
+            return invoke(qdm, command, log)
+        def safe_to_retry():
+            return (not stage.is_symlink() and stage.is_dir()
+                    and not any(stage.iterdir())
+                    and shutil.disk_usage(root).free >= reserve_gib * 1024**3)
+        return retry_license_failure(lambda: invoke(qdm, command, log),
+                                     command[1], safe_to_retry=safe_to_retry)
+
+    run_phase(["-data","action=update",*args,"overwrite=false"])
     if verify_after_update is not None:
         verify_after_update()
-    invoke(qdm,["-data","action=export",*args,"timeframe=TICK","format=Generic tick format (comma delimited)","outputdir="+str(stage.resolve())],log)
+    run_phase(["-data","action=export",*args,"timeframe=TICK","format=Generic tick format (comma delimited)","outputdir="+str(stage.resolve())])
     candidates=list(stage.glob("*.csv"))
     if len(candidates)!=1:
         raise ValueError("expected exactly one exported CSV")

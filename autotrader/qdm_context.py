@@ -109,10 +109,19 @@ def run(qdm, project_root, symbols, start, end, *, reserve_gib=100):
         qdm_bulk._ACTIVE_LOCK_FDS.append(fd)
         try:
             def inspect(requested, *, allow_empty=False):
-                registry = subprocess.run(
-                    [str(qdm), "-symbol", "action=list"], cwd=qdm.parent,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, timeout=120, check=True, pass_fds=(fd,))
+                def query():
+                    try:
+                        return subprocess.run(
+                            [str(qdm), "-symbol", "action=list"], cwd=qdm.parent,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, timeout=120, check=True, pass_fds=(fd,))
+                    except subprocess.CalledProcessError as exc:
+                        if not qdm_bulk.license_server_unreachable(exc.returncode, exc.stdout):
+                            raise
+                        raise qdm_bulk.QdmFailure(
+                            "QDM registry license server unreachable",
+                            license_unreachable=True) from exc
+                registry = qdm_bulk.retry_license_failure(query, "registry")
                 return verify_registry(registry.stdout, requested,
                                        allow_empty=allow_empty)
 

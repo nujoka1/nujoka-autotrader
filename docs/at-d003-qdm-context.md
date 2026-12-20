@@ -26,4 +26,8 @@ Expected result is a structural-only manifest (or verified reuse) for one month 
 
 ## Offline tests
 
+Supplemental acquisition retries the exact observed QDM startup license-server-unreachable response (exit 1 and matching terminal diagnostic) after 60, 120, 300, 600 and 900 seconds. The retry remains under the shared acquisition lock and invokes ordinary QDM licensing; it does not bypass licensing. Registry, update and export attempts are retried separately, so a successful update is not repeated within an export retry. No retry occurs for an unknown error, incomplete output staging, inadequate disk reserve, or validation failure. The existing primary EURUSD acquisition remains fail-fast. Exhaustion stops with the current partition unpublished and logs preserved. A later invocation still revalidates existing published partitions; an interrupted previous update is not assumed to have a verified cache.
+
+`tests/test_qdm_license_retry.py` covers fresh attempt log classification, export-only recovery, bounded retries, partial output preservation, safety rechecks, registry retries and primary compatibility. All tests use synthetic fixtures or mocks, not QDM or real data.
+
 `tests/test_qdm_context.py` checks allowed scopes, registry identity, symlink rejection, lock and path routing, export identity, revalidation/reuse and legacy manifest compatibility. Existing QDM tests remain intact. No API keys, brokers, live orders or real historical files used.
