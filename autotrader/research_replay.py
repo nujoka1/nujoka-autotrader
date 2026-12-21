@@ -11,7 +11,7 @@ from .warehouse import sha
 from .regime import RegimeClassifier
 from .development_boundary import (
     check_manifest_month, development_month, guard_paths, guard_legacy_unnamed,
-    infer_month, parse_month, path_month,
+    infer_month, parse_month, path_month, guard_new_report,
 )
 
 EPOCH=datetime(1970,1,1,tzinfo=timezone.utc)
@@ -129,12 +129,14 @@ def main():
     a=p.parse_args()
     try:
         first=parse_month(a.month)
-    except ValueError as exc:
+        output=guard_new_report(a.output, first=first)
+    except (ValueError, FileExistsError) as exc:
         p.error(str(exc))
     month=first.strftime("%Y/%m")
     result=run(Path("data/parquet/EURUSD")/month,Path("data/candles/EURUSD")/month,regime_filter=a.regime_filter,first=first)
-    a.output.parent.mkdir(parents=True,exist_ok=True)
-    with a.output.open("x") as f:
+    output=guard_new_report(output, first=first)
+    output.parent.mkdir(parents=True,exist_ok=True)
+    with output.open("x") as f:
         json.dump(result,f,indent=2)
         f.write("\n")
     print(json.dumps({k:v for k,v in result["result"].items() if k!="trades"},indent=2))

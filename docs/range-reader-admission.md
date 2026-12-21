@@ -1,0 +1,13 @@
+# AT-R002/I004 — Whole-range research admission
+
+2026-12-21. Follow-up to PR #40; issue #13 remains open.
+
+- `development_boundary.path_month` includes lexical current-directory ancestors so relative paths cannot conceal a dated parent. `guard_new_report` rejects aliased/nonregular/existing outputs and conflicting or nondevelopment monthly report names before research; it is rechecked before publication.
+- `walk_forward.keys/admit_inputs/evaluate/main` validates the complete contiguous development sequence, guarded roots and all monthly path identities before the first candidate runner. Built-in disk replay requires every artifact present. Explicit alternate runner injection still permits virtual inputs for synthetic tests but receives admitted paths; such runners are not trusted qualification evidence. Exact start date is checked on the returned report.
+- `ml_baseline.load` makes three phases: validate every monthly folder and required artifact path/existence, validate every manifest month/scale/hash label, then hash/read candles. Manifest snapshots and candle hashes are rechecked per month. No features, labels, optimizer, split, costs, thresholds or strategy weights changed.
+- `walk_forward.main`, `ml_baseline.main`, `research_replay.main` and `capital_replay.main` admit output paths before invoking their workers and again before exclusive publication. Date-prefixed monthly output names must match the requested month. ML CLI validates both boundaries and the cutoff before loader invocation.
+- Twelve new tests in `tests/test_range_reader_admission.py`: synthetic range-wide alias/missing/mislabel/hash checks, positive two-month ML data, relative dated ancestor, manifest replacement and output admission. Local focused suite: 156 collected, 155 passed, one optional PyArrow-dependent skip. Existing protected tests unchanged. Required GitHub CI pending.
+
+## Remaining limits
+
+Walk-forward path preflight does not pre-read every manifest for injected alternate runners; the real monthly reader validates its own manifest. No arbitrary callback or legacy unnamed direct replay is an OS security boundary. Path checks and snapshots do not eliminate adversarial concurrent substitution, mislabeled copies, mount aliases or untrusted schema/configuration. Independent host custody remains mandatory. Existing unnamed single-replay compatibility test still permits one manifest read; migration needs reviewed test/caller change. Existing symlink storage and source-fingerprint receipts require reviewed migration, not deployment of this draft or rewriting existing reports. No actual restricted payload, broker or acquisition/research service access during this work.

@@ -12,7 +12,7 @@ from .research_replay import signals,candle_rows,millis
 from .warehouse import sha
 from .qdm_bulk import months
 from .process_history import publish
-from .development_boundary import development_month, guard_paths, check_manifest_month
+from .development_boundary import development_month, guard_paths, check_manifest_month, parse_month, guard_new_report
 
 SCALE=D(100000)
 
@@ -160,16 +160,14 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--regime-filter",action="store_true")
     a=p.parse_args()
-    first=date.fromisoformat(a.month+"-01")
-    if not date(2016,12,1)<=first<date(2025,1,1):
-        p.error("development period only")
-    import calendar
-    last=first.replace(day=calendar.monthrange(first.year,first.month)[1])
+    try:
+        first,last=development_month(parse_month(a.month))
+        output=guard_new_report(a.output, first=first)
+    except (ValueError, FileExistsError) as exc:
+        p.error(str(exc))
     key=first.strftime("%Y/%m")
-    if a.output.exists():
-        p.error("existing report")
     report=run_month(Path("data/parquet/EURUSD")/key,Path("data/candles/EURUSD")/key,first,last,regime=a.regime_filter)
-    publish(a.output,report)
+    publish(guard_new_report(output, first=first),report)
     print(json.dumps({k:v for k,v in report["result"].items() if k!="trades"},indent=2))
 
 if __name__=="__main__":
