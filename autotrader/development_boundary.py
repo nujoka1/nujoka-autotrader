@@ -7,7 +7,7 @@ import calendar
 import os
 import re
 import stat
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 START = date(2016, 12, 1)
@@ -98,6 +98,25 @@ def guard_root(path, filenames=()):
         raise ValueError("storage root cannot be a dated partition")
     _check_aliases(absolute, filenames)
     return absolute
+
+
+def guard_utc_interval(start, end):
+    """Admit a UTC half-open development interval, including sub-month pilots."""
+    if (type(start) is not datetime or type(end) is not datetime
+            or start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0)
+            or not datetime.combine(START, datetime.min.time(), timezone.utc)
+            <= start < end <= datetime.combine(END, datetime.min.time(), timezone.utc)):
+        raise ValueError("outside development period or invalid UTC interval")
+    return start, end
+
+
+def guard_month_file(path, first):
+    """Require a real YYYY/MM-labelled input; check the label before content access."""
+    development_month(first)
+    if not isinstance(path, Path) or path_month(path.parent.absolute()) != first:
+        raise ValueError("input must be in its explicit development YYYY/MM partition")
+    guard_paths(path.parent, first, (path.name,))
+    return path
 
 
 def guard_report(root, first):
