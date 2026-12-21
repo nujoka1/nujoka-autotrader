@@ -11,6 +11,7 @@ from .process_history import process,lock
 from .qdm_bulk import months
 from .service_watchdog import Watchdog
 from .incremental_scheduler import Scheduler
+from .development_boundary import guard_root
 
 def heartbeat(path,state,**details):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -77,6 +78,8 @@ def main():
     list(months(a.start,a.end))
     if not date(2016,12,1)<=a.start<a.end<=date(2025,1,1):
         p.error("invalid processing range")
+    a.output=guard_root(a.output, (".history-service.lock", ".history-service.lock.flock",
+                                   "service-liveness.json", "service-health.json"))
     stop=threading.Event()
     for sig in (signal.SIGTERM,signal.SIGINT):
         signal.signal(sig,lambda *_:stop.set())

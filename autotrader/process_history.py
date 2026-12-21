@@ -10,11 +10,25 @@ from pathlib import Path
 from time import monotonic
 from .qdm_bulk import months
 from .warehouse import convert,sha
-from .candle_store import build
+from .candle_store import build, PERIODS
+from .development_boundary import development_range, development_month, guard_paths, guard_root, guard_report
 from .research_replay import run_many
 from .experiments import configs,summary
 
 from .processing_lock import lock
+
+
+CANDLE_FILES = ("manifest.json", *(f"{n}_{side}.csv" for n in PERIODS
+                                    for side in ("bid", "ask", "mid")))
+
+
+def guard_processing_month(raw, warehouse, candles, output, first):
+    development_month(first)
+    key = first.strftime("%Y/%m")
+    guard_paths(raw/key, first, ("manifest.json", "ticks.csv"))
+    guard_paths(warehouse/key, first, ("manifest.json", "ticks.parquet"))
+    guard_paths(candles/key, first, CANDLE_FILES)
+    return guard_report(output, first)
 
 def publish(path,report):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -35,25 +49,25 @@ def process(start,end,raw,warehouse,candles,output,*,utc_confirmed=False,
         raise ValueError("explicit UTC confirmation required")
     if type(max_months) is not int or not 1<=max_months<=120:
         raise ValueError("invalid month limit")
-    if not date(2016,12,1)<=start<end<=date(2025,1,1):
-        raise ValueError("outside development period")
-    if experiment and end>date(2025,1,1):
-        raise ValueError("experiments restricted to development period")
+    development_range(start, end)
     intervals=list(months(start,end))
-    roots=[p.resolve() for p in (raw,warehouse,candles,output)]
+    roots=[guard_root(p) for p in (raw,warehouse,candles,output)]
     if any(a==b or a in b.parents or b in a.parents for i,a in enumerate(roots) for b in roots[i+1:]):
         raise ValueError("processing roots must be separate")
     raw,warehouse,candles,output=roots
     done=0
+    lock_paths=(warehouse/".warehouse.lock",candles/".candle.lock",output/".processing.lock")
+    for path in lock_paths:
+        guard_root(path.parent, (path.name, path.name+".flock"))
     with ExitStack() as stack:
-        for path in (warehouse/".warehouse.lock",candles/".candle.lock",output/".processing.lock"):
+        for path in lock_paths:
             stack.enter_context(lock(path))
         for first,last in intervals:
             if done>=max_months:
                 break
             key=first.strftime("%Y/%m")
             source,w,c=raw/key,warehouse/key,candles/key
-            reportpath=output/(first.strftime("%Y-%m")+".json")
+            reportpath=guard_processing_month(raw, warehouse, candles, output, first)
             if not (source/"manifest.json").is_file():
                 emit({"month":key,"status":"not_ready"})
                 continue
@@ -62,6 +76,7 @@ def process(start,end,raw,warehouse,candles,output,*,utc_confirmed=False,
             t=monotonic()
             ws=convert(source,w,first,last,True)
             cs=build(w,c,first,last)
+            reportpath=guard_processing_month(raw, warehouse, candles, output, first)
             wm=json.loads((w/"manifest.json").read_text())
             cm=json.loads((c/"manifest.json").read_text())
             if wm["rows"]!=cm["ticks"] or wm["parquet_sha256"]!=cm["source_sha256"]:
