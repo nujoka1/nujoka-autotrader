@@ -175,6 +175,25 @@ class FixtureStore:
             self.db.execute("INSERT INTO fixture_gross VALUES(?,?,?,?)",(oid,payload,outcome,seq))
             return self._record_operation("gross",now_ms,payload,outcome)
 
+    def _observation_after_execution(self,observed_ms,now_ms):
+        """Receipt-bound evidence must postdate execution and be available as-of.
+
+        A snapshot with the same millisecond as an execution cannot prove
+        which happened first. Receiptless fixtures have no execution clock.
+        Called only within the store transaction.
+        """
+        required=self.db.execute("SELECT receipt_required FROM fixture_execution_v1 WHERE id=1").fetchone()[0]
+        if not required:
+            return True
+        latest_event=self.db.execute(
+            "SELECT MAX(available_ms) FROM fixture_availability WHERE outcome='applied'"
+        ).fetchone()[0]
+        latest_operation=self.db.execute(
+            "SELECT MAX(available_ms) FROM fixture_operations"
+        ).fetchone()[0]
+        return (type(latest_event) is int and type(latest_operation) is int
+                and latest_event<observed_ms<=now_ms and latest_operation<=now_ms)
+
     def fresh_gross_flat(self,now_ms):
         if type(now_ms) is not int or now_ms<0:
             return False
@@ -199,7 +218,9 @@ class FixtureStore:
                         or (latest is not None and g.observation.observed_ms<latest.observation.observed_ms)):
                     return False
                 latest=g
-            return latest is not None and assess_gross_flat(state,latest,now_ms)=="synthetic_gross_flat_consistent"
+            return (latest is not None
+                    and self._observation_after_execution(latest.observation.observed_ms,now_ms)
+                    and assess_gross_flat(state,latest,now_ms)=="synthetic_gross_flat_consistent")
 
     @contextmanager
     def transaction(self):
@@ -308,10 +329,12 @@ class FixtureStore:
         for expected,(seq,stamp,eid,payload,outcome) in enumerate(rows,1):
             event=ExecutionEvent(**json.loads(payload))
             if (receipt is None or replay is None or seq!=expected or type(stamp) is not int
-                    or stamp<previous or eid!=event.event_id or encode(event)!=payload
-                    or event.intent_id!=state.intent.intent_id):
+                    or stamp<previous or eid!=event.event_id or encode(event)!=payload):
                 raise ValueError("invalid availability evidence")
             previous=stamp
+            # An intent mismatch is a replayable rejection (or identity
+            # conflict), not by itself corruption of the availability record.
+            # The independently replayed outcome and projections must agree.
             if eid in seen:
                 old_stamp,old_payload=seen[eid]
                 if old_payload==payload:
@@ -477,7 +500,9 @@ class FixtureStore:
                         or (latest is not None and observation.observed_ms<latest.observed_ms)):
                     return False
                 latest=observation
-            return latest is not None and assess_flat(state,latest,now_ms)=="synthetic_flat_consistent"
+            return (latest is not None
+                    and self._observation_after_execution(latest.observed_ms,now_ms)
+                    and assess_flat(state,latest,now_ms)=="synthetic_flat_consistent")
 
     def close(self):
         if self._owner_fd is not None:
