@@ -11,6 +11,7 @@ from .development_boundary import START, END, guard_root
 from .experiment_registry import canonical, digest, identity
 
 VERSION = 1
+APPROVED_STORE_NAME = "synthetic-approved.sqlite3"
 TRIALS = """CREATE TABLE trials (
     id TEXT NOT NULL PRIMARY KEY, attempt TEXT UNIQUE NOT NULL,
     start TEXT NOT NULL, end TEXT NOT NULL, registered_utc TEXT NOT NULL,
@@ -172,6 +173,8 @@ def register_trial(db, spec):
     spec = validate_spec(spec)
     trial = identity(spec)
     db = guard_trial_db(db)
+    if db.name == APPROVED_STORE_NAME:
+        raise ValueError("dedicated approved store requires signed runner")
     created = _reserve(db)
     with closing(_connect(db)) as conn:
         _begin_write(conn)
@@ -189,6 +192,9 @@ def finish_trial(db, trial, status, evidence_sha256):
     digest(evidence_sha256)
     if status not in ("completed", "failed", "aborted"):
         raise ValueError("invalid terminal status")
+    db = guard_trial_db(db)
+    if db.name == APPROVED_STORE_NAME:
+        raise ValueError("dedicated approved store requires signed runner")
     with closing(_connect(db)) as conn:
         _begin_write(conn)
         with conn:
