@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import socket
 import stat
 import time
 from dataclasses import asdict
@@ -82,8 +83,9 @@ def publication_fresh(path, now):
         return False
 
 
-def monitor(directory, *, cycles=60, interval_ms=250):
-    from .supervisor_interlock import persist_halt
+def monitor(directory, *, cycles=60, interval_ms=250, probe_channel=None):
+    from .supervisor_interlock import persist_halt, halt_status
+    from .supervisor_channel import receive_challenge, send_publication
     if type(cycles) is not int or not 1<=cycles<=10000:
         raise ValueError("invalid cycle limit")
     if type(interval_ms) is not int or not 100<=interval_ms<=1000:
@@ -93,7 +95,10 @@ def monitor(directory, *, cycles=60, interval_ms=250):
     with lock(directory/"supervisor-owner"):
         persist_halt(directory,"offline_startup")
         previous=None
+        challenge=None
         for index in range(cycles):
+            if probe_channel is not None and halt_status(directory)!="persistent_halt":
+                return 1
             now=read_clock()
             try:
                 observation=read_observation(directory/"worker.json")
@@ -104,15 +109,28 @@ def monitor(directory, *, cycles=60, interval_ms=250):
             if not health.healthy:
                 persist_halt(directory,health.reasons[0])
                 record_fault(directory,now,health)
-            publish(directory/"health.json",{
+            publication={
                 "protocol":"supervisor_fixture_v1","clock":asdict(now),
                 "health":asdict(health),"halted":True,"trading_authorized":False,
-            })
+            }
+            publish(directory/"health.json",publication)
+            # A request received during the preceding wait is answered only
+            # after a new independent assessment, never from cached health.
+            if challenge is not None:
+                if halt_status(directory)!="persistent_halt":
+                    return 1
+                send_publication(probe_channel,challenge,publication)
             if not health.healthy:
                 return 1
             previous=observation
             if index+1<cycles:
-                time.sleep(interval_ms/1000)
+                if probe_channel is None:
+                    time.sleep(interval_ms/1000)
+                else:
+                    try:
+                        challenge=receive_challenge(probe_channel,interval_ms)
+                    except EOFError:
+                        return 0
     return 0
 
 
@@ -121,7 +139,16 @@ def main():
     parser.add_argument("directory",type=Path)
     parser.add_argument("--cycles",type=int,default=60)
     parser.add_argument("--interval-ms",type=int,default=250)
+    parser.add_argument("--probe-fd",type=int,help="inherited synthetic challenge socket")
     args=parser.parse_args()
+    if args.probe_fd is not None:
+        if args.probe_fd < 3:
+            parser.error("inherited socket descriptor required")
+        with socket.socket(fileno=args.probe_fd) as channel:
+            if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_SEQPACKET:
+                parser.error("Unix sequence packet socket required")
+            return monitor(args.directory,cycles=args.cycles,interval_ms=args.interval_ms,
+                           probe_channel=channel)
     return monitor(args.directory,cycles=args.cycles,interval_ms=args.interval_ms)
 
 
