@@ -6,13 +6,16 @@ import os
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from .warehouse import sha
+from .warehouse import sha, validate_warehouse_manifest, check_parquet, iter_parquet_rows
+from .price_units import DOUBLED_SCALE, quote_x2
 from .development_boundary import development_month, guard_paths
 from .processing_lock import lock as processing_lock
 from .qdm_bulk import months
 
 PERIODS=(1,5,15,30,60,240,1440)
 EPOCH=datetime(1970,1,1,tzinfo=timezone.utc)
+SIDES=("bid","ask","mid")
+CANDLE_HEADER=["timestamp_utc","open_x2","high_x2","low_x2","close_x2","tick_count"]
 
 def derive(rows,emit):
     """One pass, exact doubled-point prices (midpoint need not be rounded)."""
@@ -21,7 +24,7 @@ def derive(rows,emit):
     count=0
     observed=set()
     for t,b,a in rows:
-        if t.tzinfo is None or t.utcoffset()!=timedelta(0) or type(b) is not int or type(a) is not int or not 0<b<=a:
+        if not isinstance(t,datetime) or t.utcoffset()!=timedelta(0) or t.microsecond%1000:
             raise ValueError("invalid UTC tick")
         if previous is not None and t<previous:
             raise ValueError("reversed ticks")
@@ -30,9 +33,10 @@ def derive(rows,emit):
         minute=delta.days*1440+delta.seconds//60
         observed.add(minute)
         count+=1
+        prices=quote_x2(b,a)
         for period in PERIODS:
             bucket=minute//period*period
-            for side,p in (("bid",2*b),("ask",2*a),("mid",b+a)):
+            for side,p in zip(SIDES,prices):
                 key=(period,side)
                 old=state.get(key)
                 if old is None or old[0]!=bucket:
@@ -60,7 +64,7 @@ def derive_fast(rows,emit):
     count=0
     observed=set()
     higher={}
-    sides=("bid","ask","mid")
+    sides=SIDES
 
     def flush():
         observed.add(minute)
@@ -81,14 +85,14 @@ def derive_fast(rows,emit):
                     old[5]+=bar[5]
 
     for t,b,a in rows:
-        if t.tzinfo is None or t.utcoffset()!=timedelta(0) or type(b) is not int or type(a) is not int or not 0<b<=a:
+        if not isinstance(t,datetime) or t.utcoffset()!=timedelta(0) or t.microsecond%1000:
             raise ValueError("invalid UTC tick")
         if previous is not None and t<previous:
             raise ValueError("reversed ticks")
         previous=t
         delta=t-EPOCH
         m=delta.days*1440+delta.seconds//60
-        prices=(2*b,2*a,b+a)
+        prices=quote_x2(b,a)
         count+=1
         if m!=minute:
             if current is not None:
@@ -126,6 +130,22 @@ def coverage(observed,start,stop):
         gaps.append([begin,last])
     return {"calendar_minutes":last-first,"observed_minutes":len(observed),"unobserved_minutes":last-first-len(observed),"unclassified_gaps_epoch_minutes":gaps,"calendar_reconciled":False}
 
+def validate_candle_manifest(m,warehouse_manifest,start,stop):
+    development_month(start,stop)
+    import re
+    if (m.get("start")!=str(start) or m.get("end_inclusive")!=str(stop)
+            or m.get("source_sha256")!=warehouse_manifest["parquet_sha256"]
+            or type(m.get("ticks")) is not int or m["ticks"]!=warehouse_manifest["rows"]
+            or type(m.get("price_scale")) is not int or m["price_scale"]!=DOUBLED_SCALE
+            or m.get("research_accepted") is not False or m.get("calendar_reconciled") is not False
+            or type(m.get("outputs")) is not dict
+            or set(m["outputs"])!={f"{n}_{side}.csv" for n in PERIODS for side in SIDES}
+            or any(type(v) is not str or re.fullmatch(r"[0-9a-f]{64}",v) is None
+                   for v in m["outputs"].values())):
+        raise ValueError("existing candle partition mismatch")
+    return m
+
+
 def build(source,dest,start,stop):
     development_month(start, stop)
     guard_paths(source, start, ("manifest.json", "ticks.parquet"))
@@ -134,11 +154,17 @@ def build(source,dest,start,stop):
     import pyarrow.parquet as pq
     m=json.loads((source/"manifest.json").read_text())
     p=source/"ticks.parquet"
-    if m["timezone"]!="UTC" or m["price_scale"]!=100000 or m["start"]!=str(start) or m["end_inclusive"]!=str(stop) or sha(p)!=m["parquet_sha256"]:
-        raise ValueError("source provenance mismatch")
+    validate_warehouse_manifest(m,start,stop)
+    old=None
     if dest.exists():
         old=json.loads((dest/"manifest.json").read_text())
-        if old["source_sha256"]!=m["parquet_sha256"] or old["start"]!=str(start) or old["end_inclusive"]!=str(stop) or set(old["outputs"])!={f"{n}_{s}.csv" for n in PERIODS for s in ("bid","ask","mid")} or any(sha(dest/name)!=digest for name,digest in old["outputs"].items()):
+        validate_candle_manifest(old,m,start,stop)
+    if sha(p)!=m["parquet_sha256"]:
+        raise ValueError("source provenance mismatch")
+    pf=pq.ParquetFile(p)
+    check_parquet(pf,m["rows"])
+    if old is not None:
+        if any(sha(dest/name)!=digest for name,digest in old["outputs"].items()):
             raise ValueError("existing candle partition mismatch")
         return "reused"
     dest.parent.mkdir(parents=True,exist_ok=True)
@@ -154,19 +180,19 @@ def build(source,dest,start,stop):
                     key=(n,side)
                     f=stack.enter_context((stage/f"{n}_{side}.csv").open("w",newline=""))
                     writers[key]=csv.writer(f)
-                    writers[key].writerow(["timestamp_utc","open_x2","high_x2","low_x2","close_x2","tick_count"])
+                    writers[key].writerow(CANDLE_HEADER)
                     totals[key]=0
             def emit(key,row):
                 writers[key].writerow([(EPOCH+timedelta(minutes=row[0])).isoformat(),*row[1:]])
                 totals[key]+=row[5]
             def rows():
-                for batch in pq.ParquetFile(p).iter_batches(batch_size=65536,columns=["timestamp","bid_points","ask_points"]):
-                    yield from zip(*(batch.column(i).to_pylist() for i in range(3)))
+                for t,b,a,_ in iter_parquet_rows(pf,start,stop,m["rows"]):
+                    yield t,b,a
             n,observed=derive_fast(rows(),emit)
         if not n or n!=m["rows"] or any(v!=n for v in totals.values()) or sha(p)!=m["parquet_sha256"]:
             raise ValueError("candle count reconciliation failed")
         report=coverage(observed,start,stop)
-        report.update(source_sha256=m["parquet_sha256"],start=str(start),end_inclusive=str(stop),ticks=n,price_scale=200000,outputs={f.name:sha(f) for f in stage.glob("*.csv")},research_accepted=False)
+        report.update(source_sha256=m["parquet_sha256"],start=str(start),end_inclusive=str(stop),ticks=n,price_scale=DOUBLED_SCALE,outputs={f.name:sha(f) for f in stage.glob("*.csv")},research_accepted=False)
         (stage/"manifest.json").write_text(json.dumps(report,indent=2)+"\n")
         os.rename(stage,dest)
     finally:

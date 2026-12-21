@@ -9,14 +9,16 @@ import hashlib
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from itertools import zip_longest
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .development_boundary import development_month, guard_paths, path_month
 from .qdm_bulk import HEADER
-from .warehouse import sha
+from .warehouse import sha, parse_qdm_timestamp
+from .price_units import (POINT_SCALE as PRICE_SCALE, MAX_INT64,
+                          scaled_integer as _scaled_decimal, quote_points,
+                          parse_point_price, parse_source_volume)
 from .candle_store import EPOCH
 
 SCHEMA = "synthetic_eurusd_qualification_v1"
@@ -24,12 +26,9 @@ REFERENCE_HEADER = ["timestamp_utc", "bid_points", "ask_points", "source_volume"
 REFERENCE_SCHEMA = "synthetic_utc_reference_v1"
 CALENDAR_SCHEMA = "synthetic_market_calendar_v1"
 PROVIDER = "test-dukascopy"
-PRICE_SCALE = 100000
-MAX_INT64 = 2**63 - 1
 MAX_METADATA = 8 * 1024 * 1024
 MAX_EQUAL_TIME_GROUP = 100000
 UTC_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
-QDM_RE = re.compile(r"[0-9]{8} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}")
 CLOSED_REASONS = {"weekend", "holiday", "rollover", "maintenance", "other_documented_closure"}
 
 
@@ -76,46 +75,6 @@ def _roots(raw, reference, calendar, first):
     return paths
 
 
-def _scaled_decimal(value, scale_places, *, positive):
-    """Exact decimal scaling independent of ambient Decimal precision."""
-    if (type(value) is not str or not 1 <= len(value) <= 128
-            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", value)):
-        raise ValueError("invalid numeric token")
-    try:
-        number = Decimal(value)
-    except InvalidOperation as exc:
-        raise ValueError("invalid decimal token") from exc
-    if not number.is_finite() or number < 0 or (positive and number == 0):
-        raise ValueError("invalid numeric amount")
-    if number == 0:
-        return 0
-    # Avoid unbounded exponent/coefficient arithmetic. Exact int64 scaling
-    # is possible only if adjusted exponent is within these bounds.
-    if not -scale_places <= number.adjusted() <= 18-scale_places:
-        raise ValueError("numeric amount outside integer scale")
-    sign, digits, exponent = number.as_tuple()
-    if sign:
-        raise ValueError("negative amount")
-    coefficient = 0
-    for digit in digits:
-        coefficient = coefficient*10 + digit
-    shift = exponent + scale_places
-    if shift >= 0:
-        if shift > 18:
-            raise ValueError("numeric amount outside integer scale")
-        result = coefficient*10**shift
-    else:
-        places = -shift
-        if places > len(digits):
-            raise ValueError("fractional integer amount")
-        result, remainder = divmod(coefficient, 10**places)
-        if remainder:
-            raise ValueError("fractional integer amount")
-    if not 0 <= result <= MAX_INT64 or (positive and result == 0):
-        raise ValueError("numeric amount outside integer scale")
-    return result
-
-
 def _reference_int(value, *, positive):
     if not re.fullmatch(r"0|[1-9][0-9]{0,18}", value):
         raise ValueError("invalid canonical reference integer")
@@ -155,17 +114,12 @@ def _rows(path, *, reference, begin, end):
                 bid, ask = (_reference_int(v, positive=True) for v in row[1:3])
                 volume = _reference_int(row[3], positive=False)
             else:
-                if QDM_RE.fullmatch(row[0]) is None:
-                    raise ValueError("invalid QDM millisecond timestamp")
-                stamp = datetime.strptime(row[0], "%Y%m%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
-                if stamp.microsecond % 1000:
-                    raise ValueError("QDM sub-millisecond timestamp")
-                bid, ask = (_scaled_decimal(v, 5, positive=True) for v in row[1:3])
-                volume = _scaled_decimal(row[3], 0, positive=False)
+                stamp = parse_qdm_timestamp(row[0])
+                bid, ask = (parse_point_price(v) for v in row[1:3])
+                volume = parse_source_volume(row[3])
             if not begin <= stamp < end or previous is not None and stamp < previous:
                 raise ValueError("tick outside month or reversed chronology")
-            if bid > ask:
-                raise ValueError("crossed quote")
+            bid, ask = quote_points(bid, ask)
             previous = stamp
             yield stamp, bid, ask, volume
 
