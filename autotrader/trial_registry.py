@@ -244,3 +244,29 @@ def read_trial(db, trial):
                                    (trial,)).fetchone()
             return spec, (dict(zip(("status", "evidence", "finished_utc"), outcome))
                           if outcome is not None else None)
+
+
+def inspect_attempt(db, attempt):
+    """Read an exact attempt snapshot; never create a missing database."""
+    if not isinstance(attempt, str) or not attempt or attempt != attempt.strip():
+        raise ValueError("invalid attempt identity")
+    db = guard_trial_db(db)
+    if not db.exists():
+        return None
+    with closing(_connect(db, readonly=True)) as conn:
+        conn.execute("BEGIN")
+        with conn:
+            _schema(conn)
+            _admit_metadata(conn)
+            row = conn.execute(
+                "SELECT id,attempt,start,end,registered_utc,spec FROM trials WHERE attempt=?",
+                (attempt,)).fetchone()
+            if row is None:
+                return None
+            _checked_row(row)
+            outcome = conn.execute("SELECT status,evidence,finished_utc FROM outcomes WHERE id=?",
+                                   (row[0],)).fetchone()
+            return {"trial": row[0], "attempt": row[1], "start": row[2], "end": row[3],
+                    "registered_utc": row[4], "outcome": (
+                        dict(zip(("status", "evidence", "finished_utc"), outcome))
+                        if outcome is not None else None)}
