@@ -83,7 +83,28 @@ def guard_paths(path, first, filenames):
 def _check_aliases(path, filenames):
     _not_alias(path, directory=True)
     for name in filenames:
+        if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError("artifact must be a simple filename")
         _not_alias(path / name)
+
+
+def guard_root(path, filenames=()):
+    """Admit a non-partition storage root without resolving away aliases."""
+    if not isinstance(path, Path) or ".." in path.parts:
+        raise ValueError("invalid storage root")
+    absolute = Path(os.path.abspath(path))
+    if path_month(absolute) is not None or any(
+            re.fullmatch(r"[0-9]{4}-[0-9]{2}", part) for part in absolute.parts):
+        raise ValueError("storage root cannot be a dated partition")
+    _check_aliases(absolute, filenames)
+    return absolute
+
+
+def guard_report(root, first):
+    """Bind a monthly report filename to an admitted development month."""
+    development_month(first)
+    name = first.strftime("%Y-%m") + ".json"
+    return guard_root(root, (name,)) / name
 
 
 def guard_legacy_unnamed(path, filenames):
