@@ -181,7 +181,7 @@ Source: [AT-R001 revised roadmap](https://github.com/nujoka1/nujoka-autotrader/b
 | ID | Objective | Depends on | Evidence and remaining acceptance |
 |---|---|---|---|
 | R001 | Revised roadmap | Scope | PR #3 Draft-CI; approval and ledger reconciliation pending |
-| R002 | Governance/holdout, T-001/004/007 | R001 | PR #4/#11, #16/#17 + issue #13; negative tests exist; real independent identity, physical seal, branch protections and historical contamination audit open |
+| R002 | Governance/holdout, T-001/004/007 | R001 | PR #4/#11, #16/#17/#37 + issue #13; negative tests exist; real independent identity, physical seal, branch protections and historical contamination audit open |
 | R003 | Pre-run trial receipts and frozen signed gates, T-002/003/016 | R002 | PR #5/#11 Draft-CI; require all attempted trials, immutable artifact bindings, signed independent gates and crash recovery |
 | R004 | Data qualification and typed units, T-005/006/008 | R002 | PR #6/#11 Draft-CI; exact provenance, timezone, calendar, data quarantine and conversion property tests across all qualified partitions |
 | R005 | Independent supervisor, freshness, T-020/021 | R002 | PR #7/#11/#29 Draft-CI; independent real-runtime interlock, verified clocks/IPC and blocked feed tests |
@@ -210,7 +210,7 @@ These are the observed draft workstreams, not a claim of merged implementation. 
 | I001 | Offline intelligence foundation, macro gate/LLM/alpha | R002–R008 integration | PR #12 Draft-CI; no runtime authorization |
 | I002 | Historical macro calendar qualification | I001, issue #13 | Open issue #14; actual as-of artifact/source coverage and independence pending |
 | I003 | Direct replay and ML boundary | I001,R002 | PR #16 Draft-CI; compatibility and every direct path review remains |
-| I004 | Independent holdout isolation | I003 | PR #17 Draft-CI; synthetic canary not real host seal, issue #13 open |
+| I004 | Independent holdout isolation | I003 | PR #17 Draft-CI; PR #37 direct-reader guards locally tested (required CI not yet observed); synthetic canary not real host seal, issue #13 open |
 | I005 | Macro schedule qualification | I004,I002 | PR #18 Draft-CI; actual timestamps/rights/source lineage not independently attested |
 | I006 | As-of news abstention in replay | I005 | PR #19 Draft-CI; real calendar and trusted store needed; protective exits independent |
 | I007 | Causal session clock | I006 | PR #20 Draft-CI; broker holidays, rollover and actual session economics unqualified |
@@ -294,7 +294,7 @@ All gates are fail-closed. Acceptance thresholds must be derived from an indepen
 
 **Status as reported 2026-12-21:** the supplemental QDM acquisition is running independently and has demonstrated one real license-connectivity export retry. Existing research service and current checkout are not to be stopped or modified. Latest offline I017 PR #35 is green but still a draft, not qualified. Open governance/holdout issue #13 and macro-calendar issue #14 remain critical. Current main is an earlier baseline, not the union of draft stacks. No verified profitable edge, no live-ready adapter, no authorization for real-money trades.
 
-**Single highest-priority next engineering ticket:** AT-R002 / AT-I004 — continue independent development boundary qualification and source/reader/identity audit against issue #13, using only synthetic negative tests and an isolated branch. Produce an evidence packet/remaining operator-only checks; do not claim actual holdout seal until separately verified. No reading restricted data and no touching running services. Review protected test/branch governance at the same time.
+**Single highest-priority next engineering ticket:** AT-R002 / AT-I004 — continue independent development boundary qualification against issue #13. [Draft PR #37](https://github.com/nujoka1/nujoka-autotrader/pull/37) adds direct warehouse/candle/calendar admission guards; next inspect processing/scheduler root resolution and report-path admission, review the legacy unnamed replay migration without altering protected tests, and obtain required CI evidence. Use only synthetic negative tests and an isolated branch. Produce an evidence packet/remaining operator-only checks; do not claim actual holdout seal until separately verified. No reading restricted data and no touching running services. Review protected test/branch governance at the same time.
 
 | Sequence | Workstream | Can proceed while acquisition runs? | Exit criterion |
 |---:|---|---|---|
@@ -324,6 +324,7 @@ Update this file at the end of each engineering increment that changes the plan 
 | 2026-12-21 | Operator reported 30 local QDM tests passed, GBPUSD resumed and full Jul 2019–Dec 2024 subset published. Actual October 2024 export retry recovered without repeating successful update. USDJPY acquisition underway at last capture. | Confirm all 582 supplemental partitions including gold; do not infer current process state |
 | 2026-12-21 | GitHub snapshot: 33 observed PRs, 32 open drafts; #1 merged; #13 and #14 are open issues. Latest #35 head f6f4227 has Offline tests and Warehouse integration successful. #32 Drift V2 computational check successful but documented no candidate selected. | Independent integration/regression closure, physical holdout and calendar gates, actual broker reconciliation |
 | 2026-12-21 | Two Warrior Trading summaries reviewed; momentum-pullback research and explicit MT4/MT5 user-delegation product objective included in this documentation proposal. Existing code and protected tests unchanged. | Review this master plan, then R002/I004 #13 next; AT-M and AT-P workstreams proposed only |
+| 2026-12-21 (WAT) | AT-R002/I004: [PR #37](https://github.com/nujoka1/nujoka-autotrader/pull/37), head `0b4d1491dd5379fd1d836c7c3a11463f6fe0dce2`, base `f6f4227`. [Evidence and paths](https://github.com/nujoka1/nujoka-autotrader/blob/0b4d1491dd5379fd1d836c7c3a11463f6fe0dce2/docs/partition-reader-admission.md): shared boundary, warehouse, candle store, calendar audit, new regression tests and documentation. Isolated subset: `python -B -m unittest discover -s tests -p 'test_*.py' -v` — 51 collected, 50 passed, one optional PyArrow skip; required CI not yet observed. No restricted payload/report access or change to local services, protected tests or thresholds. | Issue #13 remains open: independent host seal, TOCTOU/copies, scheduler/report admission, legacy unnamed replay and reviewed storage migration; source fingerprints change, do not rewrite existing receipts. |
 
 ## Appendix A. GitHub evidence snapshot (pinned draft heads)
 
@@ -364,6 +365,7 @@ Source: GitHub pull request listing and pull-request-triggered workflow run quer
 | [#33](https://github.com/nujoka1/nujoka-autotrader/pull/33) | AT-I017: integrated offline acceptance and execution accounting | engineer/at-i016-statistical-drift | [15d1096](https://github.com/nujoka1/nujoka-autotrader/commit/15d10960403992babe47e8258d2275cfe0630da0) | Draft, open; O/W passed |
 | [#34](https://github.com/nujoka1/nujoka-autotrader/pull/34) | AT-I017: retain unexpected closing fills and reverse exposure | engineer/at-i017-integrated-acceptance | [1f7f6a5](https://github.com/nujoka1/nujoka-autotrader/commit/1f7f6a5a4b325630049549a2c42e36f29809dd25) | Draft, open; O/W passed |
 | [#35](https://github.com/nujoka1/nujoka-autotrader/pull/35) | AT-I017: post-execution reconciliation chronology and rejection recovery | engineer/at-i017-unexpected-close-accounting | [f6f4227](https://github.com/nujoka1/nujoka-autotrader/commit/f6f4227b9408c252aed656023f72c02fdc3b6c9d) | Draft, open; O/W passed |
+| [#37](https://github.com/nujoka1/nujoka-autotrader/pull/37) | AT-R002/I004: direct reader admission hardening | engineer/at-i017-reconciliation-chronology | [0b4d149](https://github.com/nujoka1/nujoka-autotrader/commit/0b4d1491dd5379fd1d836c7c3a11463f6fe0dce2) | Draft, open; local 50 passed, one skipped; required CI not yet observed |
 
 ## Appendix B. Main and separate legacy branch CI (push events)
 
