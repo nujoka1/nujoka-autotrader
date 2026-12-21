@@ -4,7 +4,8 @@ import json
 from datetime import date
 from pathlib import Path
 
-from .experiment_registry import canonical, digest, register, sha256
+from .experiment_registry import canonical, digest, register, sha256, guard_registry, validate_receipts, NAME
+from .development_boundary import development_range, guard_root, guard_report
 from .experiments import configs
 from .qdm_bulk import months
 
@@ -92,25 +93,31 @@ def _pooled(rows):
 
 def aggregate(root, start, end):
     """Require complete month receipts in a single scheduler root, no replay."""
-    if not date(2016, 12, 1) <= start < end <= date(2025, 1, 1):
-        raise ValueError("development data only")
+    development_range(start, end)
     intervals = list(months(start, end))
+    root = guard_root(root, ("scheduler-index.json",))
+    guard_registry(root / NAME)
     index_path = root / "scheduler-index.json"
     snapshot = index_path.read_bytes()
     index = json.loads(snapshot)
     implementation = digest(index["config"]["fingerprint"])
+    index_receipts = validate_receipts(index["reports"])
+    # Admit the entire requested report set before opening any report payload.
+    for first, _ in intervals:
+        month = first.strftime("%Y-%m")
+        if month not in index_receipts:
+            raise ValueError("missing scheduler receipt: " + month)
+        guard_report(root, first)
     candidates = {candidate: [] for candidate in sorted(configs())}
     receipts = {}
     for first, last in intervals:
         month = first.strftime("%Y-%m")
-        expected = index["reports"].get(month)
-        if expected is None:
-            raise ValueError("missing scheduler receipt: " + month)
-        path = root / (month + ".json")
+        expected = index_receipts[month]
+        path = guard_report(root, first)
         # The registry re-derives all five exact records from the report,
         # frozen configurations, expected hash and historical implementation.
         register(path, month, implementation, expected, audit=True)
-        data = path.read_bytes()
+        data = guard_report(root, first).read_bytes()
         if sha256(data) != expected:
             raise ValueError("report checksum changed: " + month)
         report = json.loads(data)
@@ -120,6 +127,7 @@ def aggregate(root, start, end):
         for candidate in candidates:
             candidates[candidate].append(_monthly(items[candidate], first, last))
         receipts[month] = expected
+    guard_root(root, ("scheduler-index.json",))
     if index_path.read_bytes() != snapshot:
         raise ValueError("scheduler index changed during aggregation; retry")
     return {
