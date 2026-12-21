@@ -43,6 +43,9 @@ def path_month(path):
     """Inspect a partition's lexical YYYY/MM suffix without opening it."""
     if not isinstance(path, Path) or ".." in path.parts:
         raise ValueError("invalid partition path")
+    # Include lexical current-directory ancestors; relative paths must not
+    # hide a dated parent. absolute() does not resolve symbolic links.
+    path = path.absolute()
     # Refuse nested date-labelled paths as well; a partition is a leaf.
     for i in range(len(path.parts) - 2):
         year, month = path.parts[i:i+2]
@@ -117,6 +120,23 @@ def guard_month_file(path, first):
         raise ValueError("input must be in its explicit development YYYY/MM partition")
     guard_paths(path.parent, first, (path.name,))
     return path
+
+
+def guard_new_report(path, *, first=None):
+    """Admit an exclusive development report destination before research starts."""
+    if not isinstance(path, Path):
+        raise ValueError("invalid report path")
+    if first is not None:
+        development_month(first)
+    label = re.match(r"^([0-9]{4}-[0-9]{2})(?:[._-]|$)", path.name)
+    if label:
+        named = parse_month(label.group(1))
+        if first is not None and named != first:
+            raise ValueError("report path does not match development month")
+    result = guard_root(path.parent, (path.name,)) / path.name
+    if result.exists():
+        raise FileExistsError("report already exists")
+    return result
 
 
 def guard_report(root, first):

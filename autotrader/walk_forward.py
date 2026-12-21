@@ -7,6 +7,7 @@ from pathlib import Path
 from .qdm_bulk import months
 from .research_replay import run
 from .tick_execution import Costs
+from .development_boundary import development_range, parse_month, guard_root, guard_paths, guard_new_report
 
 CANDIDATES=("cash","baseline","regime")
 START=date(2016,12,1)
@@ -16,6 +17,7 @@ HOLDOUT_END=date(2026,9,1)
 # September-November 2026 already used in exploratory research.
 
 def keys(start,end):
+    development_range(start,end)
     return [a.strftime("%Y/%m") for a,_ in months(start,end)]
 
 def folds(sequence,train=24,test=6):
@@ -41,15 +43,29 @@ def choose(training):
 def cash():
     return {"marked_points":0,"realized_points":0,"trades":[],"max_marked_drawdown_points":0,"open_position":False}
 
+def admit_inputs(warehouse, candles, sequence, *, require_files=True):
+    # Validate the entire chronology before statting or opening any artifacts.
+    if sequence != keys(START,END)[:len(sequence)]:
+        raise ValueError("development range must be contiguous from start")
+    warehouse, candles = guard_root(warehouse), guard_root(candles)
+    for k in sequence:
+        first = parse_month(k.replace("/", "-"))
+        guard_paths(warehouse/k, first, ("manifest.json", "ticks.parquet"))
+        guard_paths(candles/k, first, ("manifest.json", "15_mid.csv"))
+        if require_files and not all(path.is_file() for path in (
+                warehouse/k/"manifest.json", warehouse/k/"ticks.parquet",
+                candles/k/"manifest.json", candles/k/"15_mid.csv")):
+            raise ValueError("missing completed partition "+k)
+    return warehouse, candles
+
+
 def evaluate(warehouse,candles,sequence,train=24,test=6,costs=Costs(),runner=run):
     windows=list(folds(sequence,train,test))
     if not windows:
         raise ValueError("insufficient development months")
-    if any(k not in keys(START,END) for k in sequence):
-        raise ValueError("outside development range")
-    # Require contiguous input; missing months never silently skipped.
-    if sequence!=keys(START,END)[:len(sequence)]:
-        raise ValueError("development range must be contiguous from start")
+    # The built-in disk runner requires every artifact. Explicit alternate
+    # runners may implement an in-memory source, but still undergo path admission.
+    warehouse, candles = admit_inputs(warehouse, candles, sequence, require_files=runner is run)
     cache={}
     provenance={}
     def result(k,candidate):
@@ -57,8 +73,11 @@ def evaluate(warehouse,candles,sequence,train=24,test=6,costs=Costs(),runner=run
             return cash()
         key=(k,candidate)
         if key not in cache:
+            first = parse_month(k.replace("/", "-"))
+            guard_paths(warehouse/k, first, ("manifest.json", "ticks.parquet"))
+            guard_paths(candles/k, first, ("manifest.json", "15_mid.csv"))
             report=runner(warehouse/k,candles/k,costs=costs,regime_filter=candidate=="regime")
-            if report["start"][:7].replace("-","/")!=k or report["costs"]!=asdict(costs):
+            if report["start"]!=first.isoformat() or report["costs"]!=asdict(costs):
                 raise ValueError("replay provenance mismatch")
             fingerprint=(report["tick_sha256"],report["candle_sha256"])
             if k in provenance and provenance[k]!=fingerprint:
@@ -81,19 +100,16 @@ def main():
     p.add_argument("--end",type=date.fromisoformat,default=END)
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
-    if not START<a.end<=END:
-        p.error("development end must precede holdout")
-    seq=keys(START,a.end)
-    w=Path("data/parquet/EURUSD")
-    c=Path("data/candles/EURUSD")
-    for k in seq:
-        if not (w/k/"manifest.json").is_file() or not (c/k/"manifest.json").is_file():
-            p.error("missing completed partition "+k)
-    if a.output.exists():
-        p.error("report already exists")
+    try:
+        seq=keys(START,a.end)
+        output=guard_new_report(a.output)
+        w,c=admit_inputs(Path("data/parquet/EURUSD"),Path("data/candles/EURUSD"),seq)
+    except (ValueError, FileExistsError) as exc:
+        p.error(str(exc))
     report=evaluate(w,c,seq)
-    a.output.parent.mkdir(parents=True,exist_ok=True)
-    with a.output.open("x") as f:
+    output=guard_new_report(output)
+    output.parent.mkdir(parents=True,exist_ok=True)
+    with output.open("x") as f:
         json.dump(report,f,indent=2)
         f.write("\n")
 if __name__=="__main__":

@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import re
 from collections import deque
 from dataclasses import dataclass
 from datetime import date
@@ -9,7 +10,7 @@ from pathlib import Path
 from .research_replay import candle_rows,millis
 from .qdm_bulk import months
 from .warehouse import sha
-from .development_boundary import development_range, guard_paths, check_manifest_month
+from .development_boundary import development_range, guard_paths, check_manifest_month, guard_root, guard_new_report
 from datetime import datetime,timezone,timedelta
 
 PERIOD=900000
@@ -120,16 +121,36 @@ def experiment(rows,cutoff):
 
 def load(root,start,end,cost):
     development_range(start,end)
-    fingerprints={}
-    rows=[]
-    for first,last in months(start,end):
+    if type(cost) is not int or cost < 0:
+        raise ValueError("invalid proxy cost")
+    root=guard_root(root)
+    intervals=list(months(start,end))
+    # Phase 1: all partition paths; phase 2: all manifests; phase 3: prices.
+    for first,_ in intervals:
+        folder=root/first.strftime("%Y/%m")
+        guard_paths(folder,first,("manifest.json","15_mid.csv"))
+        if not all((folder/name).is_file() for name in ("manifest.json","15_mid.csv")):
+            raise ValueError("missing completed candle partition")
+    admitted=[]
+    for first,last in intervals:
         key=first.strftime("%Y/%m")
         folder=root/key
         guard_paths(folder,first,("manifest.json","15_mid.csv"))
-        m=json.loads((folder/"manifest.json").read_text())
+        snapshot=(folder/"manifest.json").read_text()
+        m=json.loads(snapshot)
         check_manifest_month(m,first)
+        outputs=m.get("outputs")
+        expected=outputs.get("15_mid.csv") if isinstance(outputs,dict) else None
+        if (type(m.get("price_scale")) is not int or m["price_scale"]!=200000
+                or not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected)):
+            raise ValueError("candle provenance mismatch")
+        admitted.append((first,last,key,folder,snapshot,expected))
+    fingerprints={}
+    rows=[]
+    for first,last,key,folder,snapshot,expected in admitted:
+        guard_paths(folder,first,("manifest.json","15_mid.csv"))
         path=folder/"15_mid.csv"
-        if m["start"]!=str(first) or m["end_inclusive"]!=str(last) or m["price_scale"]!=200000 or sha(path)!=m["outputs"]["15_mid.csv"]:
+        if (folder/"manifest.json").read_text()!=snapshot or sha(path)!=expected:
             raise ValueError("candle provenance mismatch")
         lo=millis(datetime.combine(first,datetime.min.time(),timezone.utc))
         hi=millis(datetime.combine(last+timedelta(days=1),datetime.min.time(),timezone.utc))
@@ -139,9 +160,10 @@ def load(root,start,end,cost):
                     raise ValueError("candle outside partition")
                 yield row
         rows.extend(samples(bounded(),cost))
-        if sha(path)!=m["outputs"]["15_mid.csv"]:
+        guard_paths(folder,first,("manifest.json","15_mid.csv"))
+        if sha(path)!=expected or (folder/"manifest.json").read_text()!=snapshot:
             raise ValueError("input changed")
-        fingerprints[key]=m["outputs"]["15_mid.csv"]
+        fingerprints[key]=expected
     return rows,fingerprints
 
 def main():
@@ -151,15 +173,19 @@ def main():
     p.add_argument("--end",type=date.fromisoformat,default=date(2025,1,1))
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
-    if not date(2016,12,1)<=a.start<a.cutoff<a.end<=date(2025,1,1) or a.cutoff.day!=1:
-        p.error("development period only, month-aligned cutoff")
-    if a.output.exists():
-        p.error("report exists")
+    try:
+        development_range(a.start,a.end)
+        if not a.start<a.cutoff<a.end or a.cutoff.day!=1:
+            raise ValueError("development period only, month-aligned cutoff")
+        output=guard_new_report(a.output)
+    except (ValueError, FileExistsError) as exc:
+        p.error(str(exc))
     rows,hashes=load(Path("data/candles/EURUSD"),a.start,a.end,20)
     result=experiment(rows,millis(datetime.combine(a.cutoff,datetime.min.time(),timezone.utc)))
     result.update(start=str(a.start),cutoff=str(a.cutoff),end_exclusive=str(a.end),horizon_bars=HORIZON,proxy_cost_points=20,inputs=hashes,calendar_reconciled=False)
-    a.output.parent.mkdir(parents=True,exist_ok=True)
-    with a.output.open("x") as f:
+    output=guard_new_report(output)
+    output.parent.mkdir(parents=True,exist_ok=True)
+    with output.open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
 if __name__=="__main__":
