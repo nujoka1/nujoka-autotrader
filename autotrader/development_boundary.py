@@ -6,6 +6,7 @@ must still be excluded by independent storage permissions and provenance.
 import calendar
 import os
 import re
+import stat
 from datetime import date
 from pathlib import Path
 
@@ -52,14 +53,26 @@ def path_month(path):
     return None
 
 
-def _not_alias(path):
-    # Resolve symlinks but do not open/read any file contents.
-    if path.resolve(strict=False) != Path(os.path.abspath(path)):
-        raise ValueError("partition alias or symlink is not permitted")
+def _not_alias(path, *, directory=False):
+    # Walk lexical components with lstat, without following symlinks or
+    # opening payloads. Missing artifacts are allowed for first publication.
+    absolute = Path(os.path.abspath(path))
+    for component in (*reversed(absolute.parents), absolute):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("partition alias or symlink is not permitted")
+        if component != absolute or directory:
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("partition ancestor must be a directory")
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("partition artifact must be a regular single-link file")
 
 
 def guard_paths(path, first, filenames):
-    """Validate date binding and prohibit symlink aliases before opening files."""
+    """Validate date binding and prohibit aliases and nonregular artifacts before opening files."""
     development_month(first)
     named = path_month(path)
     if named is not None and named != first:
@@ -68,7 +81,7 @@ def guard_paths(path, first, filenames):
 
 
 def _check_aliases(path, filenames):
-    _not_alias(path)
+    _not_alias(path, directory=True)
     for name in filenames:
         _not_alias(path / name)
 
