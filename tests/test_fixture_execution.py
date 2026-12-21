@@ -65,7 +65,7 @@ class FixtureExecutionTests(unittest.TestCase):
     def test_invalid_transitions(self):
         with FixtureStore(self.path) as s:
             s.begin(self.intent)
-            self.assertEqual(s.apply(self.event("a","close_fill",1)),"invalid_halted")
+            self.assertEqual(s.apply(self.event("a","close_request")),"invalid_halted")
             self.assertEqual(s.state().filled,0)
             self.assertTrue(s.state().halted)
             self.assertEqual(s.apply(self.event("b","fill",400)),"applied")

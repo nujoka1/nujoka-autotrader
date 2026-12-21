@@ -88,9 +88,14 @@ def reduce_event(state, event):
     if kind=="fill" and (state.state in ("closing","unknown","rejected","closed") or state.filled+event.units>state.intent.units):
         total=state.filled+event.units
         return replace(state,filled=total,state="unknown",halted=True)
-    if kind=="close_fill" and state.state in ("unknown","closing"):
+    if kind=="close_fill":
+        # A matched execution fact is not a request to close. Preserve it
+        # even before a close request or after a locally terminal state.
+        # Unexpected fills may reverse exposure; neither a zero balance nor
+        # an unexpected transition proves external flatness.
+        partial_expected = state.state=="closing" and event.units<state.open_units
         return replace(state,closed=state.closed+event.units,protected=0,stop_id=None,
-                       state="unknown" if state.state=="unknown" or event.units>=state.open_units else "closing",halted=True)
+                       state="closing" if partial_expected else "unknown",halted=True)
     if state.state in ("rejected","closed","unknown"):
         raise ValueError("terminal or reconciliation required")
     if kind=="unknown":
@@ -109,11 +114,4 @@ def reduce_event(state, event):
         return replace(state,protected=event.units,stop_id=event.stop_id,state="protected")
     if kind=="close_request" and state.state in ("open_unprotected","protected"):
         return replace(state,state="closing",halted=True)
-    if kind=="close_fill" and state.state=="closing":
-        if event.units>state.open_units:
-            raise ValueError("overclose")
-        closed=state.closed+event.units
-        # Zero known exposure is not proof of flatness: residual entry may exist.
-        return replace(state,closed=closed,protected=0,stop_id=None,
-                       state="unknown" if closed==state.filled else "closing",halted=True)
     raise ValueError("illegal lifecycle transition")

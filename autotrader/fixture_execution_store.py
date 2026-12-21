@@ -48,7 +48,7 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=9")
+                self.db.execute("PRAGMA user_version=10")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT, receipt_required INTEGER NOT NULL CHECK(receipt_required IN (0,1)))")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL,0)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
@@ -72,7 +72,7 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(9,):
+                if self.db.execute("PRAGMA user_version").fetchone()!=(10,):
                     raise ValueError("unsupported fixture schema version")
                 if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt","fixture_availability","fixture_operations"}:
                     raise ValueError("incompatible fixture schema")
