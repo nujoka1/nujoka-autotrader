@@ -82,3 +82,35 @@ def assess_worker(directory, now, snapshot, policy):
     if not risk.allowed:
         return InterlockDecision(False,"risk:"+risk.reason)
     return assess_admission(directory,now)
+
+
+def assess_worker_channel(channel, snapshot, policy):
+    """Deny-only entry preview using a fresh process challenge and local clock.
+
+    No cached health or caller-provided decision timestamp is authoritative.
+    Source quote/account timestamps still require independent authentication
+    before any actual admission protocol can be designed.
+    """
+    from dataclasses import replace
+    from .supervisor_channel import SupervisorChannel
+    from .supervisor_runtime import read_clock
+    from .risk_gate import assess, Snapshot, Policy
+    if type(channel) is not SupervisorChannel:
+        return InterlockDecision(False,"supervisor_channel_required")
+    proof=channel.check()
+    if not proof.reachable or not proof.healthy:
+        return InterlockDecision(False,proof.reason)
+    try:
+        now=read_clock()
+        if (type(snapshot) is not Snapshot or type(policy) is not Policy
+                or type(snapshot.now_ms) is not int
+                or not 0<=now.utc_ms-snapshot.now_ms<=policy.max_age_ms):
+            return InterlockDecision(False,"risk_context_mismatch")
+        # Re-evaluate the original quote/account age against the post-challenge
+        # clock, not the timestamp supplied with the candidate.
+        risk=assess(replace(snapshot,now_ms=now.utc_ms),policy)
+    except (OSError,ValueError,TypeError,ArithmeticError):
+        return InterlockDecision(False,"risk_evaluation_failed")
+    if not risk.allowed:
+        return InterlockDecision(False,"risk:"+risk.reason)
+    return InterlockDecision(False,"persistent_halt")
