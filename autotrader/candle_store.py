@@ -7,6 +7,7 @@ import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from .warehouse import sha
+from .development_boundary import development_month, guard_paths
 from .processing_lock import lock as processing_lock
 from .qdm_bulk import months
 
@@ -126,8 +127,10 @@ def coverage(observed,start,stop):
     return {"calendar_minutes":last-first,"observed_minutes":len(observed),"unobserved_minutes":last-first-len(observed),"unclassified_gaps_epoch_minutes":gaps,"calendar_reconciled":False}
 
 def build(source,dest,start,stop):
-    if not date(2016,12,1)<=start<=stop<date(2025,1,1):
-        raise ValueError("outside development period")
+    development_month(start, stop)
+    guard_paths(source, start, ("manifest.json", "ticks.parquet"))
+    guard_paths(dest, start, ("manifest.json", *(f"{n}_{side}.csv" for n in PERIODS
+                                                 for side in ("bid", "ask", "mid"))))
     import pyarrow.parquet as pq
     m=json.loads((source/"manifest.json").read_text())
     p=source/"ticks.parquet"

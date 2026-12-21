@@ -5,6 +5,7 @@ from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from .qdm_bulk import months,validate
 from .warehouse import sha
+from .development_boundary import development_month, guard_paths
 from .candle_store import EPOCH,coverage
 from .research_replay import millis
 from .process_history import publish
@@ -28,8 +29,9 @@ def classify(observed,first,last):
             "calendar_reconciled":False}
 
 def audit_month(raw,warehouse,first,last):
-    if not date(2016,12,1)<=first<=last<date(2025,1,1):
-        raise ValueError("outside development period")
+    development_month(first, last)
+    guard_paths(raw, first, ("manifest.json", "ticks.csv"))
+    guard_paths(warehouse, first, ("manifest.json", "ticks.parquet"))
     import pyarrow.parquet as pq
     source=raw/"ticks.csv"
     rm=json.loads((raw/"manifest.json").read_text())

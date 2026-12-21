@@ -9,6 +9,7 @@ import tempfile
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from .development_boundary import development_month, guard_paths, check_manifest_month
 from .processing_lock import lock as processing_lock
 from .qdm_bulk import HEADER, months, validate
 
@@ -47,10 +48,11 @@ def batches(path,size=65536):
             yield rows
 
 def convert(raw,dest,start,stop,utc_confirmed=False):
-    if not date(2016,12,1)<=start<=stop<date(2025,1,1):
-        raise ValueError("outside development period")
+    development_month(start, stop)
     if utc_confirmed is not True:
         raise ValueError("explicit UTC provenance confirmation required")
+    guard_paths(raw, start, ("manifest.json", "ticks.csv"))
+    guard_paths(dest, start, ("manifest.json", "ticks.parquet"))
     import pyarrow as pa
     import pyarrow.parquet as pq
     source=raw/"ticks.csv"
@@ -61,6 +63,7 @@ def convert(raw,dest,start,stop,utc_confirmed=False):
     expected=recorded["validation"]
     if dest.exists():
         m=json.loads((dest/"manifest.json").read_text())
+        check_manifest_month(m, start)
         if m["source_sha256"]!=expected["sha256"] or sha(source)!=expected["sha256"] or sha(dest/"ticks.parquet")!=m["parquet_sha256"] or pq.ParquetFile(dest/"ticks.parquet").metadata.num_rows!=expected["ticks"]:
             raise ValueError("existing warehouse mismatch")
         return "reused"
