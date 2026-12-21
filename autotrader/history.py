@@ -8,8 +8,10 @@ import time
 from urllib.error import HTTPError
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
+from pathlib import Path
 from urllib.request import urlopen
 from .paper import Quote
+from .development_boundary import START, END, development_month, guard_utc_interval, guard_month_file, guard_legacy_unnamed, path_month
 
 RECORD = struct.Struct(">IIIff")
 MAX_COMPRESSED = 8 * 1024 * 1024
@@ -62,6 +64,9 @@ def fetch_hour(hour):
 def acquire(start, hours):
     if type(hours) is not int or not 1 <= hours <= 24:
         raise ValueError("hours must be 1 through 24")
+    if type(start) is not datetime or any((start.minute,start.second,start.microsecond)):
+        raise ValueError("UTC hour required")
+    guard_utc_interval(start, start+timedelta(hours=hours))
     provenance=[]
     def ticks():
         for i in range(hours):
@@ -107,8 +112,18 @@ def download(url, opener=urlopen, sleeper=time.sleep):
     raise AssertionError("unreachable")
 
 
-def import_csv(path):
-    """Strict normalized bid/ask CSV, bounded to 32 MiB, contiguous minutes."""
+def import_csv(path, *, first=None):
+    """Bounded development CSV. Unnamed legacy fixtures cannot prove provenance before reading."""
+    path = Path(path)
+    if first is None:
+        first = path_month(path.parent.absolute())
+    if first is None:
+        guard_legacy_unnamed(path.parent, (path.name,))
+        lo, hi = START, END
+    else:
+        first, last = development_month(first)
+        guard_month_file(path, first)
+        lo, hi = first, last+timedelta(days=1)
     with open(path, "rb") as stream:
         payload = stream.read(MAX_RAW + 1)
     if len(payload) > MAX_RAW:
@@ -123,7 +138,10 @@ def import_csv(path):
             stamp = datetime.fromisoformat(row[0])
             if stamp.tzinfo is None or stamp.utcoffset() is None:
                 raise ValueError("explicit timezone required")
-            yield Quote(stamp.astimezone(timezone.utc), D(row[1]), D(row[2]))
+            stamp = stamp.astimezone(timezone.utc)
+            if not lo <= stamp.date() < hi:
+                raise ValueError("CSV row outside admitted development interval")
+            yield Quote(stamp, D(row[1]), D(row[2]))
     samples = tuple(minute_samples(ticks()))
     if not samples:
         raise ValueError("empty CSV")
