@@ -58,7 +58,7 @@ def _interval(start, end):
 def validate_spec(spec):
     required = {"attempt", "hypothesis", "candidate", "config_sha256",
                 "implementation_sha256", "protocol_sha256", "start", "end"}
-    if not isinstance(spec, dict) or set(spec) != required:
+    if not isinstance(spec, dict) or set(spec) not in (required, required | {"binding"}):
         raise ValueError("invalid trial schema")
     spec = dict(spec)
     for key in ("attempt", "hypothesis", "candidate"):
@@ -68,6 +68,11 @@ def validate_spec(spec):
     for key in ("config_sha256", "implementation_sha256", "protocol_sha256"):
         digest(spec[key])
     _interval(spec["start"], spec["end"])
+    if "binding" in spec:
+        from .trial_binding import validate_binding
+        validate_binding(spec)
+        # Detach nested values from caller-owned mutable dictionaries.
+        spec = json.loads(canonical(spec))
     return spec
 
 
@@ -193,7 +198,10 @@ def finish_trial(db, trial, status, evidence_sha256):
                                (trial,)).fetchone()
             if row is None:
                 raise sqlite3.IntegrityError("unknown trial")
-            _checked_row(row)
+            spec = _checked_row(row)
+            if "binding" in spec and status == "completed":
+                from .trial_binding import verify_bound_report
+                verify_bound_report(db, trial, spec, evidence_sha256)
             finished = _now()
             if _timestamp(finished) < _timestamp(row[4]):
                 raise ValueError("trial clock moved backwards; review required")
@@ -217,3 +225,22 @@ def list_pending_trials(db):
                 pending.append({"trial": trial, "attempt": attempt, "start": start,
                                 "end": end, "registered_utc": registered})
             return pending
+
+
+def read_trial(db, trial):
+    """Read a checked receipt and optional outcome from one read-only snapshot."""
+    digest(trial)
+    with closing(_connect(db, readonly=True)) as conn:
+        conn.execute("BEGIN")
+        with conn:
+            _schema(conn)
+            _admit_metadata(conn)
+            row = conn.execute("SELECT id,attempt,start,end,registered_utc,spec FROM trials WHERE id=?",
+                               (trial,)).fetchone()
+            if row is None:
+                raise ValueError("unknown trial")
+            spec = _checked_row(row)
+            outcome = conn.execute("SELECT status,evidence,finished_utc FROM outcomes WHERE id=?",
+                                   (trial,)).fetchone()
+            return spec, (dict(zip(("status", "evidence", "finished_utc"), outcome))
+                          if outcome is not None else None)

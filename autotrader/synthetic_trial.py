@@ -19,6 +19,8 @@ def _jsonable(value):
 def evaluate_fixture(db, spec, candidate, fixture):
     """Register before invoking the fixture producer; never authorize trading."""
     spec = validate_spec(spec)
+    if "binding" in spec:
+        raise ValueError("bound receipt requires the content-bound synthetic runner")
     cid = candidate_id(candidate)
     if spec.get("candidate") != cid or spec.get("hypothesis") != candidate.hypothesis:
         raise ValueError("candidate mismatch")
