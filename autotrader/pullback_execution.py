@@ -215,6 +215,13 @@ class PullbackExecutionCase:
         """M005 synthetic control; M006 derives a calendar-restricted case."""
         return True
 
+    def _before_fill(self, position):
+        """Entry-only extension point, after the independent sizing gate."""
+        return True
+
+    def _after_close(self, trade):
+        """Called only after simulated exposure has closed."""
+
     def update_m1(self, bar, *, asof_ms):
         was_pending = self._status == "entry_pending"
         event = self._engine.update_m1(bar, asof_ms=asof_ms)
@@ -306,8 +313,11 @@ class PullbackExecutionCase:
         if not self._sizing.risk.allowed:
             self._reject(self._sizing.risk.reason)
             return
-        self._position = Position(setup,now,entry,stop,target,self._sizing.risk.units,
-                                  self._sizing,account)
+        position = Position(setup,now,entry,stop,target,self._sizing.risk.units,
+                            self._sizing,account)
+        if not self._before_fill(position):
+            return
+        self._position = position
         self._m5 = None
         self._status, self._reason = "open", "hypothetical_fill"
 
@@ -329,6 +339,7 @@ class PullbackExecutionCase:
                                      gross,commission,financing,net)
         self._status, self._reason = "closed", self._exit.reason
         self._position = self._exit = None
+        self._after_close(self._trade)
 
     def update_quote(self, quote, *, account=None):
         if type(quote) is not TimedQuote:
