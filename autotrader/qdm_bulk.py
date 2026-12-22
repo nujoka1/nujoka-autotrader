@@ -77,8 +77,18 @@ _LICENSE_EXIT = (
 
 def license_server_unreachable(returncode, output):
     """Recognize only the observed QDM startup connectivity failure."""
-    return (returncode == 1 and isinstance(output, str)
-            and tuple(output.strip().splitlines()[-2:]) == _LICENSE_EXIT)
+    if returncode != 1 or not isinstance(output, str):
+        return False
+
+    lines = output.strip().splitlines()
+
+    if tuple(lines[-2:]) == _LICENSE_EXIT:
+        return True
+
+    return bool(lines) and lines[-1] == (
+        "Exit app - Invalid license - Error verifying license "
+        "on server, check internet connection."
+    )
 
 
 def retry_license_failure(operation, phase, *, safe_to_retry=lambda: True):
