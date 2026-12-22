@@ -178,11 +178,16 @@ def recover_publication(folder,start,stop,*,symbol="EURUSD"):
     os.replace(tmp,manifest)
     return True
 
-def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_update=None):
+def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_update=None,phase_observer=None):
     if not isinstance(symbol,str) or not symbol.isascii() or not symbol.isalnum() or symbol != symbol.upper():
         raise ValueError("invalid QDM symbol")
     if symbol != "EURUSD" and (start < date(2016,12,1) or stop >= date(2025,1,1) or start > stop):
         raise ValueError("supplemental development date boundary")
+    if phase_observer is not None and (symbol=="EURUSD" or not callable(phase_observer)):
+        raise ValueError("supplemental phase observer required")
+    def observe(phase):
+        if phase_observer is not None:
+            phase_observer(phase)
     folder=root/start.strftime("%Y/%m")
     folder.mkdir(parents=True,exist_ok=True)
     final=folder/"ticks.csv"
@@ -194,6 +199,7 @@ def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_u
         m=json.loads(manifest.read_text())
         if not _matches_identity(m,symbol) or m["start"]!=str(start) or m["end_inclusive"]!=str(stop) or validate(final,start,stop)!=m["validation"]:
             raise ValueError("incomplete or changed partition: "+str(folder))
+        observe("reused")
         return "reused"
     if shutil.disk_usage(root).free<reserve_gib*1024**3:
         raise RuntimeError("disk reserve reached")
@@ -218,16 +224,22 @@ def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_u
         return retry_license_failure(lambda: invoke(qdm, command, log),
                                      command[1], safe_to_retry=safe_to_retry)
 
+    observe("update_started")
     run_phase(["-data","action=update",*args,"overwrite=false"])
+    observe("update_completed")
     if verify_after_update is not None:
         verify_after_update()
+        observe("timezone_verified")
+    observe("export_started")
     run_phase(["-data","action=export",*args,"timeframe=TICK","format=Generic tick format (comma delimited)","outputdir="+str(stage.resolve())])
+    observe("export_completed")
     candidates=list(stage.glob("*.csv"))
     if len(candidates)!=1:
         raise ValueError("expected exactly one exported CSV")
     if symbol != "EURUSD" and (candidates[0].is_symlink() or not candidates[0].is_file() or not candidates[0].name.startswith(symbol+"-")):
         raise ValueError("unexpected supplemental export identity")
     info=validate(candidates[0],start,stop)
+    observe("validated")
     # A nonempty export is not proof of full monthly coverage.
     # Keep structural validation separate from calendar completeness.
     tmp=folder/"manifest.json.part"
@@ -236,6 +248,7 @@ def acquire(qdm,root,start,stop,reserve_gib=100,*,symbol="EURUSD",verify_after_u
     os.replace(tmp,manifest)
     if not any(stage.iterdir()):
         stage.rmdir()
+    observe("published")
     return "structural_only"
 
 def main():

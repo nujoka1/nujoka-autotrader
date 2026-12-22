@@ -97,7 +97,7 @@ def verify_registry(output, symbols, *, allow_empty=False):
     return found
 
 
-def run(qdm, project_root, symbols, start, end, *, reserve_gib=100):
+def run(qdm, project_root, symbols, start, end, *, reserve_gib=100, journal_progress=False):
     jobs = plan(symbols, start, end)
     if reserve_gib < 100:
         raise ValueError("100 GiB minimum disk reserve")
@@ -107,7 +107,15 @@ def run(qdm, project_root, symbols, start, end, *, reserve_gib=100):
     qdm = Path(qdm).resolve(strict=True)
     with lock(original / ".qdm-bulk.lock") as fd:
         qdm_bulk._ACTIVE_LOCK_FDS.append(fd)
+        journal = None
+        current = {}
         try:
+            if journal_progress:
+                from .qdm_progress import ProgressJournal
+                journal = ProgressJournal(_directory(base / "data/context/progress", create=True), jobs)
+                print(json.dumps({"progress_journal": str(journal.path)}), flush=True)
+                journal.record("run_started")
+                journal.record("registry_started")
             def inspect(requested, *, allow_empty=False):
                 def query():
                     try:
@@ -126,13 +134,20 @@ def run(qdm, project_root, symbols, start, end, *, reserve_gib=100):
                                        allow_empty=allow_empty)
 
             identities = inspect(symbols, allow_empty=True)
+            if journal is not None:
+                journal.record("registry_verified")
             root = _directory(base / "data/context/raw/dukascopy", create=True)
             for identity in identities.values():
                 print(json.dumps({"registered": identity}), flush=True)
             for symbol, first, last in jobs:
+                current = {"symbol": symbol, "month": first}
+                if journal is not None:
+                    journal.record("partition_started", **current)
                 target = _directory(root / symbol, create=True)
                 _partition_paths(target, first)
                 options = {"symbol": symbol}
+                if journal is not None:
+                    options["phase_observer"] = lambda phase, context=current: journal.record(phase, **context)
                 if identities[symbol]["timezone_configured"] is None:
                     def verify_after_update(symbol=symbol):
                         # Never interpret an unknown timezone as UTC. Require
@@ -145,8 +160,24 @@ def run(qdm, project_root, symbols, start, end, *, reserve_gib=100):
                                           reserve_gib, **options)
                 print(json.dumps({"symbol": symbol, "month": str(first),
                                   "status": status}), flush=True)
+                if journal is not None:
+                    journal.record("partition_completed", detail=status, **current)
+                current = {}
+            if journal is not None:
+                journal.record("run_completed")
+        except BaseException as exc:
+            if journal is not None:
+                try:
+                    journal.record("run_failed", detail=type(exc).__name__, **current)
+                except Exception:
+                    exc.add_note("Acquisition progress failure could not be persisted")
+            raise
         finally:
-            qdm_bulk._ACTIVE_LOCK_FDS.remove(fd)
+            try:
+                if journal is not None:
+                    journal.close()
+            finally:
+                qdm_bulk._ACTIVE_LOCK_FDS.remove(fd)
 
 
 def main():
@@ -157,8 +188,10 @@ def main():
     parser.add_argument("--symbols", nargs="+", choices=SYMBOLS, required=True)
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     parser.add_argument("--end", type=date.fromisoformat, required=True)
+    parser.add_argument("--journal-progress", action="store_true")
     args = parser.parse_args()
-    run(args.qdm, args.project_root, args.symbols, args.start, args.end)
+    run(args.qdm, args.project_root, args.symbols, args.start, args.end,
+        journal_progress=args.journal_progress)
 
 
 if __name__ == "__main__":
