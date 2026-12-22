@@ -200,9 +200,8 @@ class PullbackExecutionCase:
         if self._position is not None and now >= self._position.entry_ms+HOLD_MS:
             self._request(now, "time")
 
-    def update_m1(self, bar, *, asof_ms):
-        event = self._engine.update_m1(bar, asof_ms=asof_ms)
-        observed = self._engine.last_m1_observation
+    def _observe_lifecycle(self, event):
+        """Internal entry-only extension point; base is the ungated M005 control."""
         if self._status == "observing" and event is not None and event.status == "confirmed":
             for variant in event.variants:
                 if (variant.market_variant == self._candidate.market
@@ -211,6 +210,17 @@ class PullbackExecutionCase:
                     self._confirmation = event
                     self._status, self._reason = "entry_pending", "confirmed"
                     break
+
+    def _pending_observation(self, now_ms):
+        """M005 synthetic control; M006 derives a calendar-restricted case."""
+        return True
+
+    def update_m1(self, bar, *, asof_ms):
+        was_pending = self._status == "entry_pending"
+        event = self._engine.update_m1(bar, asof_ms=asof_ms)
+        observed = self._engine.last_m1_observation
+        if self._status == "observing":
+            self._observe_lifecycle(event)
         if self._status == "entry_pending":
             if asof_ms >= self._entry_deadline():
                 self._reject("entry_expired")
@@ -220,6 +230,8 @@ class PullbackExecutionCase:
                   or asof_ms-min(self._last_quote.bid_ms,self._last_quote.ask_ms)
                   > QUOTE_POLICY.max_quote_age_ms):
                 self._reject("entry_quote_discontinuity")
+            elif was_pending:
+                self._pending_observation(asof_ms)
         if observed.gap_reset:
             self._m5 = None
             if self._position is not None:
@@ -324,10 +336,15 @@ class PullbackExecutionCase:
         if account is not None and (type(account) is not AccountFixture
                                     or account.available_ms > quote.available_ms):
             raise ValueError("account fixture must already be available")
-        self._engine.update_quote(quote)
+        event = self._engine.update_quote(quote)
         prior, self._last_quote = self._last_quote, quote
+        if self._status == "observing":
+            self._observe_lifecycle(event)
         if self._status == "entry_pending":
-            self._entry(quote,account,prior)
+            if quote.available_ms >= self._entry_deadline():
+                self._reject("entry_expired")
+            elif self._pending_observation(quote.available_ms):
+                self._entry(quote,account,prior)
         elif self._position is not None:
             p, now = self._position, quote.available_ms
             side = p.setup.side
@@ -351,7 +368,9 @@ class PullbackExecutionCase:
         return self.report()
 
     def advance(self, now_ms):
-        self._engine.advance(now_ms)
+        event = self._engine.advance(now_ms)
+        if self._status == "observing":
+            self._observe_lifecycle(event)
         if self._status == "entry_pending":
             if now_ms >= self._entry_deadline():
                 self._reject("entry_expired")
@@ -359,6 +378,8 @@ class PullbackExecutionCase:
                   or now_ms-min(self._last_quote.bid_ms,self._last_quote.ask_ms)
                   > QUOTE_POLICY.max_quote_age_ms):
                 self._reject("entry_quote_discontinuity")
+            else:
+                self._pending_observation(now_ms)
         if self._position is not None:
             self._time_exit(now_ms)
             if (self._last_quote is None
