@@ -18,7 +18,7 @@ PUBLISHED = {"published_metadata_only", "structural_only"}
 
 
 @contextmanager
-def existing_read_lock(base):
+def existing_acquisition_lock(base, *, exclusive=False):
     """Coordinate with current acquisition without creating a lock or files."""
     folder = qdm_context._directory(base / "data/raw/dukascopy/EURUSD")
     legacy = folder / ".qdm-bulk.lock"
@@ -27,7 +27,8 @@ def existing_read_lock(base):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("invalid acquisition lock")
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
         if os.path.lexists(legacy):
             raise ValueError("legacy acquisition lock requires inspection")
         if not os.path.samestat(os.fstat(fd), guard.lstat()):
@@ -110,7 +111,7 @@ def inventory(project_root, symbols, start, end, *, verify_content=False):
     base = qdm_context._directory(project_root)
     root = base / "data/context/raw/dukascopy"
     results = []
-    with existing_read_lock(base):
+    with existing_acquisition_lock(base):
         for symbol, first, last in jobs:
             status = inspect_partition(root, symbol, first, last,
                                        verify_content=verify_content)
