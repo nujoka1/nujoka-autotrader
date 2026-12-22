@@ -114,6 +114,16 @@ class PullbackConfirmation:
         self._armed = None
         self._seen = None
         self._last_quote = None
+        self._last_m1_observation = None
+
+    @property
+    def last_m1_observation(self):
+        """Immutable completed-feature evidence from the last accepted M1."""
+        return self._last_m1_observation
+
+    def observe_market(self, now_ms):
+        """Diagnostic only; call advance() to process lifecycle clock events."""
+        return self._gate.observe(now_ms)
 
     def _event(self, armed, current, status, reason, variants, bar=None):
         return LifecycleEvent(current.asof_ms, status, reason, armed.setup,
@@ -195,6 +205,7 @@ class PullbackConfirmation:
     def update_m1(self, bar, *, asof_ms):
         """Return a lifecycle transition or None; no signal from the formation bar."""
         observation = self._gate.update_m1(bar, asof_ms=asof_ms)
+        self._last_m1_observation = observation
         if observation.gap_reset:
             self._last_quote = None
         if self._armed is not None:
