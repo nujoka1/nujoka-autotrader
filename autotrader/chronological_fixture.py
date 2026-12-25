@@ -178,6 +178,8 @@ def start_bound_fixture(store, asof_ms, *, decision, **inputs):
     from .bound_risk_receipt import issue_bound_receipt, bound_intent
     if type(store) is not FixtureStore or store.state() is not None:
         raise ValueError("fresh fixture store required")
+    if not store._require_bound_receipt:
+        raise ValueError("bound receipt store required")
     receipt = issue_bound_receipt(asof_ms, decision=decision, **inputs)
     risk = json.loads(receipt.payload)["admission"]["risk"]
     if risk["allowed"] is not True:
