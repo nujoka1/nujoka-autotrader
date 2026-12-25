@@ -74,8 +74,11 @@ class LegacyReaderAdmissionTests(unittest.TestCase):
             history.import_csv(self.csv, first=self.first)
         unnamed = self.root/"legacy.csv"
         unnamed.write_text("timestamp,bid,ask\n2025-01-01T00:00:00+00:00,1,1.01\n")
-        with self.assertRaisesRegex(ValueError, "outside admitted"):
-            history.import_csv(unnamed)
+        with patch("builtins.open", side_effect=AssertionError("CSV opened")) as opened:
+            for kwargs in ({}, {"first": self.first}):
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    history.import_csv(unnamed, **kwargs)
+            opened.assert_not_called()
 
     def test_history_cli_requires_month_and_named_input_before_import(self):
         for args in (["--csv", str(self.csv)],
