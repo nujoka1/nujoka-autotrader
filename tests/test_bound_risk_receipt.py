@@ -203,3 +203,35 @@ class BoundReceiptTests(unittest.TestCase):
             with FixtureStore(path, recover=True) as store:
                 self.assertEqual(store.state().intent, intent)
                 self.assertTrue(store.state().halted)
+
+    def test_bound_begin_rolls_back_receipt_on_state_write_failure(self):
+        import sqlite3
+        receipt = self.issue()
+        intent = bound_intent(receipt, expected_decision=self.decision, asof_ms=NOW)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"fixture.db"
+            with FixtureStore(path, require_bound_receipt=True) as store:
+                store.db.execute(
+                    "CREATE TEMP TRIGGER reject_state BEFORE UPDATE OF state "
+                    "ON fixture_execution_v1 BEGIN "
+                    "SELECT RAISE(ABORT, 'injected state write failure'); END")
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "injected state write failure"):
+                    store.begin(intent, receipt=receipt)
+                self.assertFalse(store.db.in_transaction)
+                self.assertIsNone(store.state())
+                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM fixture_receipt").fetchone(), (0,))
+                self.assertEqual(store.db.execute("SELECT receipt_required FROM fixture_execution_v1").fetchone(), (0,))
+            with FixtureStore(path, recover=True, require_bound_receipt=True) as store:
+                self.assertIsNone(store.state())
+                self.assertEqual(store.db.execute("SELECT halted FROM fixture_execution_v1").fetchone(), (1,))
+                with self.assertRaises(ValueError):
+                    store.begin(intent, receipt=receipt)
+
+    def test_bound_recovery_rejects_incomplete_initialization(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"fixture.db"
+            path.touch()
+            with self.assertRaisesRegex(ValueError, "unsupported fixture schema version"):
+                FixtureStore(path, recover=True, require_bound_receipt=True)
+            with self.assertRaisesRegex(ValueError, "unsupported fixture schema version"):
+                FixtureStore(path, recover=True, require_bound_receipt=True)
