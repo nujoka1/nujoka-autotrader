@@ -18,7 +18,10 @@ def encode(value):
 
 
 class FixtureStore:
-    def __init__(self,path,*,recover=False):
+    def __init__(self,path,*,recover=False,require_bound_receipt=False):
+        if type(require_bound_receipt) is not bool:
+            raise ValueError("invalid bound receipt requirement")
+        self._require_bound_receipt = require_bound_receipt
         p=Path(path).absolute()
         if p.is_symlink():
             raise ValueError("symlink database forbidden")
@@ -365,8 +368,7 @@ class FixtureStore:
             if rejected!=actual:
                 raise ValueError("missing rejection availability")
 
-    @staticmethod
-    def _receipt_intent(receipt, side):
+    def _receipt_intent(self, receipt, side):
         from .execution_intent import from_receipt
         from .bound_risk_receipt import recover_bound_intent
         from .risk_receipt import RiskReceipt
@@ -374,6 +376,8 @@ class FixtureStore:
             raise ValueError("invalid receipt integrity")
         if json.loads(receipt.payload).get("protocol") == "bound_risk_receipt_v1":
             return recover_bound_intent(receipt)
+        if self._require_bound_receipt:
+            raise ValueError("bound receipt required")
         return from_receipt(receipt, side=side)
 
     def _verify_receipt(self,state):
@@ -383,6 +387,8 @@ class FixtureStore:
         required=self.db.execute("SELECT receipt_required FROM fixture_execution_v1 WHERE id=1").fetchone()[0]
         if required not in (0,1) or bool(required)!=(row is not None):
             raise ValueError("receipt presence mismatch")
+        if self._require_bound_receipt and state is not None and row is None:
+            raise ValueError("bound receipt required")
         if row is not None:
             if state is None or self._receipt_intent(RiskReceipt(*row),state.intent.side)!=state.intent:
                 raise ValueError("receipt intent mismatch")
@@ -390,6 +396,8 @@ class FixtureStore:
     def begin(self,intent,*,receipt=None):
         if type(intent) is not ExecutionIntent:
             raise ValueError("typed intent required")
+        if self._require_bound_receipt and receipt is None:
+            raise ValueError("bound receipt required")
         with self.transaction():
             halted,state=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
             if halted or state is not None:
