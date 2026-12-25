@@ -18,7 +18,10 @@ def encode(value):
 
 
 class FixtureStore:
-    def __init__(self,path,*,recover=False):
+    def __init__(self,path,*,recover=False,require_bound_receipt=False):
+        if type(require_bound_receipt) is not bool:
+            raise ValueError("invalid bound receipt requirement")
+        self._require_bound_receipt = require_bound_receipt
         p=Path(path).absolute()
         if p.is_symlink():
             raise ValueError("symlink database forbidden")
@@ -34,6 +37,11 @@ class FixtureStore:
             os.close(self._owner_fd)
             raise
 
+    @property
+    def requires_bound_receipt(self):
+        """Caller-selected receipt policy for this synthetic store."""
+        return self._require_bound_receipt
+
     def _initialize(self,path,*,recover=False):
         if type(recover) is not bool:
             raise ValueError("invalid recovery flag")
@@ -48,7 +56,7 @@ class FixtureStore:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                self.db.execute("PRAGMA user_version=10")
+                self.db.execute("PRAGMA user_version=11" if self.requires_bound_receipt else "PRAGMA user_version=10")
                 self.db.execute("CREATE TABLE fixture_execution_v1 (id INTEGER PRIMARY KEY CHECK(id=1), halted INTEGER NOT NULL CHECK(halted IN (0,1)), state TEXT, receipt_required INTEGER NOT NULL CHECK(receipt_required IN (0,1)))")
                 self.db.execute("INSERT INTO fixture_execution_v1 VALUES(1,0,NULL,0)")
                 self.db.execute("CREATE TABLE fixture_reconciliation (observation_id TEXT PRIMARY KEY, payload TEXT NOT NULL, outcome TEXT NOT NULL, event_seq INTEGER NOT NULL CHECK(event_seq>=0))")
@@ -72,8 +80,11 @@ class FixtureStore:
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if self.db.execute("PRAGMA user_version").fetchone()!=(10,):
+                version = self.db.execute("PRAGMA user_version").fetchone()
+                if version not in ((10,), (11,)):
                     raise ValueError("unsupported fixture schema version")
+                if version == (11,):
+                    self._require_bound_receipt = True
                 if tables!={"fixture_execution_v1","fixture_events","fixture_rejections","fixture_reconciliation","fixture_gross","fixture_receipt","fixture_availability","fixture_operations"}:
                     raise ValueError("incompatible fixture schema")
                 if self.db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
@@ -365,6 +376,18 @@ class FixtureStore:
             if rejected!=actual:
                 raise ValueError("missing rejection availability")
 
+    def _receipt_intent(self, receipt, side):
+        from .execution_intent import from_receipt
+        from .bound_risk_receipt import recover_bound_intent
+        from .risk_receipt import RiskReceipt
+        if type(receipt) is not RiskReceipt or not receipt.verify_integrity():
+            raise ValueError("invalid receipt integrity")
+        if json.loads(receipt.payload).get("protocol") == "bound_risk_receipt_v1":
+            return recover_bound_intent(receipt)
+        if self._require_bound_receipt:
+            raise ValueError("bound receipt required")
+        return from_receipt(receipt, side=side)
+
     def _verify_receipt(self,state):
         from .risk_receipt import RiskReceipt
         from .execution_intent import from_receipt
@@ -372,20 +395,24 @@ class FixtureStore:
         required=self.db.execute("SELECT receipt_required FROM fixture_execution_v1 WHERE id=1").fetchone()[0]
         if required not in (0,1) or bool(required)!=(row is not None):
             raise ValueError("receipt presence mismatch")
+        if self._require_bound_receipt and state is not None and row is None:
+            raise ValueError("bound receipt required")
         if row is not None:
-            if state is None or from_receipt(RiskReceipt(*row),side=state.intent.side)!=state.intent:
+            if state is None or self._receipt_intent(RiskReceipt(*row),state.intent.side)!=state.intent:
                 raise ValueError("receipt intent mismatch")
 
     def begin(self,intent,*,receipt=None):
         if type(intent) is not ExecutionIntent:
             raise ValueError("typed intent required")
+        if self._require_bound_receipt and receipt is None:
+            raise ValueError("bound receipt required")
         with self.transaction():
             halted,state=self.db.execute("SELECT halted,state FROM fixture_execution_v1 WHERE id=1").fetchone()
             if halted or state is not None:
                 raise ValueError("halted or intent already exists")
             if receipt is not None:
                 from .execution_intent import from_receipt
-                if from_receipt(receipt,side=intent.side)!=intent:
+                if self._receipt_intent(receipt,intent.side)!=intent:
                     raise ValueError("receipt intent mismatch")
                 self.db.execute("INSERT INTO fixture_receipt VALUES(1,?,?)",(receipt.payload,receipt.sha256))
             self.db.execute("UPDATE fixture_execution_v1 SET state=?,receipt_required=? WHERE id=1",(encode(Exposure(intent)),int(receipt is not None)))
