@@ -10,7 +10,7 @@ from .tick_execution import Tick, Intent, Costs, replay_many
 from .warehouse import sha
 from .regime import RegimeClassifier
 from .development_boundary import (
-    check_manifest_month, development_month, guard_paths, guard_legacy_unnamed,
+    check_manifest_month, guard_paths,
     infer_month, parse_month, path_month, guard_new_report,
 )
 
@@ -56,6 +56,8 @@ def candle_rows(path):
 
 def run_many(warehouse,candles,configs,*,first=None):
     first=infer_month(warehouse,candles,first)
+    if path_month(warehouse) != first or path_month(candles) != first:
+        raise ValueError("both replay inputs require matching development YYYY/MM partitions")
     guard_paths(warehouse,first,("manifest.json","ticks.parquet"))
     guard_paths(candles,first,("manifest.json","15_mid.csv"))
     w=json.loads((warehouse/"manifest.json").read_text())
@@ -108,17 +110,6 @@ def restrict(stream,direction):
     yield from (i for i in stream if not direction or i.side==direction)
 
 def run(warehouse,candles,lookback=20,stop_points=100,target_points=200,costs=Costs(),regime_filter=False,*,first=None):
-    # Preserve the historical API for existing unnamed synthetic fixtures.
-    # This branch cannot establish the dates of arbitrary unnamed paths before
-    # reading the warehouse manifest. No production CLI uses it; do not treat
-    # it as a sealed holdout boundary. New callers must provide first.
-    wmonth,cmonth=path_month(warehouse),path_month(candles)
-    if first is None and wmonth is None and cmonth is None:
-        guard_legacy_unnamed(warehouse,("manifest.json","ticks.parquet"))
-        guard_legacy_unnamed(candles,("manifest.json","15_mid.csv"))
-        manifest=json.loads((warehouse/"manifest.json").read_text())
-        first=development_month(date.fromisoformat(manifest["start"]))[0]
-        check_manifest_month(manifest,first)
     return run_many(warehouse,candles,{"single":(lookback,stop_points,target_points,costs,regime_filter,0)},first=first)["single"]
 
 def main():

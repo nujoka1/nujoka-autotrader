@@ -45,8 +45,8 @@ class PipelineIntegration(unittest.TestCase):
             for t,b,a in self.ticks:
                 w.writerow([t.strftime("%Y%m%d %H:%M:%S.%f")[:-3],str(D(b)/100000),str(D(a)/100000),100])
         (self.raw/"manifest.json").write_text(json.dumps({"start":str(self.start),"end_inclusive":str(self.stop),"validation":validate(source,self.start,self.stop)}))
-        self.w=self.root/"warehouse"
-        self.c=self.root/"candles"
+        self.w=self.root/"warehouse/2016/12"
+        self.c=self.root/"candles/2016/12"
         with patch("autotrader.warehouse.shutil.disk_usage",return_value=type("Usage",(),{"free":200*1024**3})()):
             self.assertEqual(convert(self.raw,self.w,self.start,self.stop,True),"converted")
         self.assertEqual(build(self.w,self.c,self.start,self.stop),"derived_unreconciled")
