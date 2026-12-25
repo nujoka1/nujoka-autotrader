@@ -3,7 +3,8 @@ Not a broker adapter. No order submission, persistence or liquidation.
 """
 from dataclasses import dataclass
 from decimal import Decimal as D
-from .sizing import size_units
+from fractions import Fraction
+from .sizing import exact, decimal_exact, floor_units, conservative_margin
 
 @dataclass(frozen=True)
 class Policy:
@@ -56,43 +57,79 @@ def reject(reason):
     return Decision(False,D(0),reason)
 
 def assess(s,policy=Policy()):
-    if not isinstance(s,Snapshot) or not isinstance(policy,Policy):
+    """Ordinary nominal gate, preserving the existing assumptions."""
+    return _assess(s,policy)
+
+
+def _assess(s,policy,*,additional_loss=Fraction(0),fixed_cost=Fraction(0)):
+    """Common exact arithmetic for nominal and explicit synthetic stress.
+
+    additional_loss is USD/base-unit beyond the original spread/stop/cost.
+    fixed_cost is an additional nonnegative round-trip USD debit, conservatively
+    reserved upfront for margin/notional checks. Neither changes the policy.
+    """
+    if type(s) is not Snapshot or type(policy) is not Policy:
         return reject("invalid_snapshot")
-    for k,v in vars(s).items():
-        if k in ("reconciled","demo","halted","flat"):
-            if type(v) is not bool:
-                return reject("invalid_flags")
-        elif k.endswith("_ms"):
-            if type(v) is not int or v<0:
-                return reject("invalid_clock")
-        elif not isinstance(v,D) or not v.is_finite():
-            return reject("invalid_numeric")
+    try:
+        numbers={}
+        for k,v in vars(s).items():
+            if k in ("reconciled","demo","halted","flat"):
+                if type(v) is not bool:
+                    return reject("invalid_flags")
+            elif k.endswith("_ms"):
+                if type(v) is not int or v<0:
+                    return reject("invalid_clock")
+            else:
+                numbers[k]=exact(v)
+        if type(policy.max_age_ms) is not int or not 0<policy.max_age_ms<=10000:
+            return reject("invalid_clock")
+        p={k:exact(v) for k,v in vars(policy).items() if k!="max_age_ms"}
+    except ValueError:
+        return reject("invalid_numeric")
+    if (type(additional_loss) is not Fraction or type(fixed_cost) is not Fraction
+            or additional_loss<0 or fixed_cost<0):
+        return reject("invalid_cost_stress")
     if not s.demo or not s.reconciled or s.halted or not s.flat:
         return reject("account_gate")
     if not (0<=s.now_ms-s.quote_ms<=policy.max_age_ms and 0<=s.now_ms-s.account_ms<=policy.max_age_ms):
         return reject("stale_or_future_state")
-    if not (s.equity>0 and s.day_start_equity>0 and s.peak_equity>=s.equity and s.peak_equity>=s.day_start_equity and 0<=s.free_margin<=s.equity and 0<s.bid<=s.ask and 0<s.minimum_units<=s.broker_max_units and s.step_units>0 and 0<s.margin_rate<=1 and s.stop_distance>0 and s.extra_cost_per_unit>=0):
+    e,day,peak,free=(numbers[k] for k in ("equity","day_start_equity","peak_equity","free_margin"))
+    bid,ask=numbers["bid"],numbers["ask"]
+    minimum,step,maximum=(numbers[k] for k in ("minimum_units","step_units","broker_max_units"))
+    rate,stop,extra=(numbers[k] for k in ("margin_rate","stop_distance","extra_cost_per_unit"))
+    if not (e>0 and day>0 and peak>=e and peak>=day and 0<=free<=e
+            and 0<bid<=ask and 0<minimum<=maximum and step>0 and 0<rate<=1
+            and stop>0 and extra>=0):
         return reject("invalid_limits")
-    if s.equity<=s.day_start_equity*(1-policy.daily_loss_fraction):
+    daily_floor=day*(1-p["daily_loss_fraction"])
+    peak_floor=peak*(1-p["drawdown_fraction"])
+    if e<=daily_floor:
         return reject("daily_loss")
-    if s.equity<=s.peak_equity*(1-policy.drawdown_fraction):
+    if e<=peak_floor:
         return reject("drawdown")
-    spread=s.ask-s.bid
-    if spread>policy.max_spread:
+    spread=ask-bid
+    if spread>p["max_spread"]:
         return reject("spread")
-    loss_per_unit=s.stop_distance+spread+s.extra_cost_per_unit
-    # Conservative notional at ask for either direction.
-    margin_per_unit=s.ask*max(s.margin_rate,1/policy.max_leverage)
-    usable_margin=s.free_margin*(1-policy.margin_reserve_fraction)
-    cap=min(policy.max_units,s.broker_max_units,usable_margin/margin_per_unit,
-            s.equity*policy.max_leverage/s.ask)
-    # Also prevent nominal planned risk from exhausting remaining loss buffers.
-    buffer=min(s.equity-s.day_start_equity*(1-policy.daily_loss_fraction),
-               s.equity-s.peak_equity*(1-policy.drawdown_fraction))
-    cap=min(cap,buffer/loss_per_unit)
-    if cap<s.minimum_units:
+    loss_per_unit=stop+spread+extra+additional_loss
+    margin_per_unit=ask*max(rate,1/p["max_leverage"])
+    usable_margin=(free-fixed_cost)*(1-p["margin_reserve_fraction"])
+    # Cap from the independent risk budget, remaining loss buffers, margin,
+    # leverage and declared unit limits before flooring to the broker grid.
+    loss_budget=min(e*p["risk_fraction"],e-daily_floor,e-peak_floor)
+    if loss_budget<=fixed_cost or usable_margin<=0 or e<=fixed_cost:
         return reject("minimum_exceeds_budget")
-    units=size_units(s.equity,policy.risk_fraction,s.stop_distance,spread+s.extra_cost_per_unit,s.step_units,s.minimum_units,cap)
+    cap=min(p["max_units"],maximum,usable_margin/margin_per_unit,
+            (e-fixed_cost)*p["max_leverage"]/ask,
+            (loss_budget-fixed_cost)/loss_per_unit)
+    units=floor_units(cap,step,minimum)
     if not units:
         return reject("minimum_exceeds_budget")
-    return Decision(True,units,"hypothetical_only",units*loss_per_unit,units*margin_per_unit)
+    loss=units*loss_per_unit+fixed_cost
+    margin=units*margin_per_unit
+    # Independent postconditions before returning positive hypothetical size.
+    if (units<minimum or units%step or units>p["max_units"] or units>maximum
+            or loss>loss_budget or margin>usable_margin
+            or units*ask>(e-fixed_cost)*p["max_leverage"]):
+        return reject("exact_constraint_violation")
+    return Decision(True,decimal_exact(units),"hypothetical_only",
+                    decimal_exact(loss),conservative_margin(margin,usable_margin))

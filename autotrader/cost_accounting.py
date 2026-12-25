@@ -1,6 +1,7 @@
 """Hypothetical EUR/USD round-trip accounting; not calibrated broker costs."""
 from dataclasses import dataclass
 from decimal import Decimal
+from .sizing import exact, decimal_exact
 
 @dataclass(frozen=True)
 class RoundTrip:
@@ -26,4 +27,5 @@ def net_usd(trade):
         raise ValueError("invalid amount")
     if type(trade.direction) is not int or trade.direction not in (-1, 1):
         raise ValueError("invalid direction")
-    return (trade.exit_fill - trade.entry_fill) * trade.units * trade.direction - trade.commission_usd + trade.financing_usd
+    units,entry,exit,commission,financing=map(exact,values)
+    return decimal_exact((exit-entry)*units*trade.direction-commission+financing)
