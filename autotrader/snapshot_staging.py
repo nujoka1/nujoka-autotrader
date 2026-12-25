@@ -1,6 +1,6 @@
 """Linux synthetic snapshot staging. Never reads caller-supplied source files.
 
-No physical publication, restart recovery, or production custody authority.
+Synthetic staging and publication only; no restart recovery or custody authority.
 """
 from contextlib import contextmanager
 import fcntl
@@ -128,6 +128,8 @@ class SyntheticWorkspace:
     Same-UID adversaries and hostile filesystems are not a security boundary.
     """
     def __init__(self):
+        self._staged = None
+        self._publication_attempted = False
         self._path = Path(tempfile.mkdtemp(prefix='autotrader-snapshot-fixture-', dir='/tmp'))
         self._fd = os.open(self._path, _DIRECTORY)
         try:
@@ -282,6 +284,7 @@ class SyntheticWorkspace:
                 verified = record.advance(State.VERIFIED, evidence)
                 if verified.state is not State.VERIFIED:
                     raise ValueError('synthetic staging verification blocked')
+                self._staged = (_identity(os.fstat(stage_fd)), verified)
                 return verified
             finally:
                 os.close(stage_fd)
