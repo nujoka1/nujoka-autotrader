@@ -365,6 +365,14 @@ class FixtureStore:
             if rejected!=actual:
                 raise ValueError("missing rejection availability")
 
+    @staticmethod
+    def _receipt_intent(receipt, side):
+        from .execution_intent import from_receipt
+        from .bound_risk_receipt import recover_bound_intent
+        if json.loads(receipt.payload).get("protocol") == "bound_risk_receipt_v1":
+            return recover_bound_intent(receipt)
+        return from_receipt(receipt, side=side)
+
     def _verify_receipt(self,state):
         from .risk_receipt import RiskReceipt
         from .execution_intent import from_receipt
@@ -373,7 +381,7 @@ class FixtureStore:
         if required not in (0,1) or bool(required)!=(row is not None):
             raise ValueError("receipt presence mismatch")
         if row is not None:
-            if state is None or from_receipt(RiskReceipt(*row),side=state.intent.side)!=state.intent:
+            if state is None or self._receipt_intent(RiskReceipt(*row),state.intent.side)!=state.intent:
                 raise ValueError("receipt intent mismatch")
 
     def begin(self,intent,*,receipt=None):
@@ -385,7 +393,7 @@ class FixtureStore:
                 raise ValueError("halted or intent already exists")
             if receipt is not None:
                 from .execution_intent import from_receipt
-                if from_receipt(receipt,side=intent.side)!=intent:
+                if self._receipt_intent(receipt,intent.side)!=intent:
                     raise ValueError("receipt intent mismatch")
                 self.db.execute("INSERT INTO fixture_receipt VALUES(1,?,?)",(receipt.payload,receipt.sha256))
             self.db.execute("UPDATE fixture_execution_v1 SET state=?,receipt_required=? WHERE id=1",(encode(Exposure(intent)),int(receipt is not None)))
