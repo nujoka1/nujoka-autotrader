@@ -243,3 +243,33 @@ class BoundReceiptTests(unittest.TestCase):
                     start_bound_fixture(store, NOW, decision=self.decision, **self.args)
                 self.assertIsNone(store.state())
                 self.assertEqual(store.db.execute("SELECT COUNT(*) FROM fixture_receipt").fetchone(), (0,))
+
+    def test_bound_policy_survives_default_recovery(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"fixture.db"
+            with FixtureStore(path, require_bound_receipt=True) as store:
+                result = start_bound_fixture(store, NOW, decision=self.decision, **self.args)
+                self.assertEqual(store.db.execute("PRAGMA user_version").fetchone(), (11,))
+            with FixtureStore(path, recover=True) as store:
+                self.assertTrue(store.requires_bound_receipt)
+                self.assertEqual(store.state().intent, result.intent)
+                self.assertTrue(store.state().halted)
+
+    def test_default_recovery_cannot_bypass_bound_policy(self):
+        import sqlite3
+        from autotrader.execution_intent import from_receipt
+        from autotrader.fixture_execution_store import encode
+        from autotrader.execution_events import Exposure
+        legacy = record_admission(NOW, **self.args)
+        intent = from_receipt(legacy, side=-1)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"fixture.db"
+            with FixtureStore(path, require_bound_receipt=True) as store:
+                start_bound_fixture(store, NOW, decision=self.decision, **self.args)
+                with store.transaction():
+                    store.db.execute("UPDATE fixture_receipt SET payload=?,sha256=?", (legacy.payload, legacy.sha256))
+                    store.db.execute("UPDATE fixture_execution_v1 SET state=?", (encode(Exposure(intent)),))
+            with self.assertRaisesRegex(ValueError, "bound receipt required"):
+                FixtureStore(path, recover=True, require_bound_receipt=False)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT halted FROM fixture_execution_v1").fetchone(), (1,))
