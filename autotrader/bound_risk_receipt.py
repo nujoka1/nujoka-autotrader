@@ -30,6 +30,7 @@ def issue_bound_receipt(asof_ms, *, decision, **inputs):
     receipt = record_admission(asof_ms, **inputs)
     payload = _encode({
         "protocol": "bound_risk_receipt_v1",
+        "admission": json.loads(receipt.payload)["admission"],
         "decision": asdict(decision),
         "decision_sha256": decision.sha256,
         "legacy_payload": receipt.payload.decode("utf-8"),
@@ -56,7 +57,8 @@ def bound_intent(receipt, *, expected_decision, asof_ms):
                              data["legacy_sha256"])
         inner = json.loads(legacy.payload)
         admitted_ms = inner["admission"]["asof_ms"]
-        if (type(admitted_ms) is not int
+        if (data["admission"] != inner["admission"]
+                or type(admitted_ms) is not int
                 or not expected_decision.decision_ms <= admitted_ms <= asof_ms
                 or sha256(_encode(inner["quote"])).hexdigest()
                 != expected_decision.quote_sha256):
@@ -69,3 +71,16 @@ def bound_intent(receipt, *, expected_decision, asof_ms):
                                intent.side, intent.units, intent.stop_points)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("malformed bound receipt") from exc
+
+
+def recover_bound_intent(receipt):
+    """Reconstruct at recorded admission time, not at restart wall time."""
+    if type(receipt) is not RiskReceipt or not receipt.verify_integrity():
+        raise ValueError("invalid recovery receipt")
+    try:
+        data = json.loads(receipt.payload)
+        decision = BoundStrategyDecision(**data["decision"])
+        return bound_intent(receipt, expected_decision=decision,
+                            asof_ms=data["admission"]["asof_ms"])
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("malformed recovery receipt") from exc
