@@ -11,7 +11,7 @@ from decimal import Decimal as D
 from pathlib import Path
 from urllib.request import urlopen
 from .paper import Quote
-from .development_boundary import START, END, development_month, guard_utc_interval, guard_month_file, guard_legacy_unnamed, path_month
+from .development_boundary import development_month, guard_utc_interval, guard_month_file, path_month
 
 RECORD = struct.Struct(">IIIff")
 MAX_COMPRESSED = 8 * 1024 * 1024
@@ -113,17 +113,15 @@ def download(url, opener=urlopen, sleeper=time.sleep):
 
 
 def import_csv(path, *, first=None):
-    """Bounded development CSV. Unnamed legacy fixtures cannot prove provenance before reading."""
+    """Bounded development CSV requiring a dated partition before payload access."""
     path = Path(path)
     if first is None:
         first = path_month(path.parent.absolute())
     if first is None:
-        guard_legacy_unnamed(path.parent, (path.name,))
-        lo, hi = START, END
-    else:
-        first, last = development_month(first)
-        guard_month_file(path, first)
-        lo, hi = first, last+timedelta(days=1)
+        raise ValueError("CSV requires a development YYYY/MM parent")
+    first, last = development_month(first)
+    guard_month_file(path, first)
+    lo, hi = first, last+timedelta(days=1)
     with open(path, "rb") as stream:
         payload = stream.read(MAX_RAW + 1)
     if len(payload) > MAX_RAW:
