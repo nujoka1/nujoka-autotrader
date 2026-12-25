@@ -109,3 +109,50 @@ class BoundReceiptTests(unittest.TestCase):
                 receipt = replace(self.issue(), payload=payload,
                                   sha256=sha256(payload).hexdigest())
                 bound_intent(receipt, expected_decision=self.decision, asof_ms=NOW)
+
+    def test_rehashed_outer_context_tampering(self):
+        from hashlib import sha256
+        from autotrader.risk_receipt import _encode
+        receipt = self.issue()
+        for field, value in (
+            ("protocol", "risk_admission_fixture_v2"),
+            ("decision_sha256", "0" * 64),
+            ("admission", {}),
+            ("legacy_sha256", "0" * 64),
+        ):
+            with self.subTest(field=field):
+                data = json.loads(receipt.payload)
+                data[field] = value
+                payload = _encode(data)
+                changed = replace(receipt, payload=payload,
+                                  sha256=sha256(payload).hexdigest())
+                self.assertTrue(changed.verify_integrity())
+                with self.assertRaises(ValueError):
+                    bound_intent(changed, expected_decision=self.decision, asof_ms=NOW)
+
+    def test_rehashed_inner_quote_substitution(self):
+        from hashlib import sha256
+        from autotrader.risk_receipt import _encode
+        receipt = self.issue()
+        data = json.loads(receipt.payload)
+        inner = json.loads(data["legacy_payload"])
+        inner["quote"] = {}
+        legacy = _encode(inner)
+        data["legacy_payload"] = legacy.decode("utf-8")
+        data["legacy_sha256"] = sha256(legacy).hexdigest()
+        payload = _encode(data)
+        changed = replace(receipt, payload=payload,
+                          sha256=sha256(payload).hexdigest())
+        with self.assertRaises(ValueError):
+            bound_intent(changed, expected_decision=self.decision, asof_ms=NOW)
+
+    def test_recovery_is_not_trading_authority(self):
+        from autotrader.bound_risk_receipt import recover_bound_intent
+        receipt = self.issue()
+        recovered = recover_bound_intent(receipt)
+        self.assertEqual(recovered, bound_intent(
+            receipt, expected_decision=self.decision, asof_ms=NOW))
+        self.assertFalse(recovered.trading_authorized)
+        self.assertFalse(receipt.trading_authorized)
+        with self.assertRaises(ValueError):
+            bound_intent(receipt, expected_decision=self.decision, asof_ms=NOW + 2001)
