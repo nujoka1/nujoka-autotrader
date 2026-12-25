@@ -95,11 +95,19 @@ class ReplayDevelopmentGuardTests(unittest.TestCase):
                 research_replay.run_many(self.w/"2024/12",self.c/"2024/12",{})
             self.assertEqual(reads.call_count,1)
 
-    def test_legacy_unnamed_single_replay_rejects_outside_month_before_price_access(self):
-        # Legacy compatibility can read one manifest; it is NOT a sealed gate.
-        manifest=json.dumps({"start":"2025-01-01","end_inclusive":"2025-01-31"})
-        with patch.object(Path,"read_text",return_value=manifest) as reads, patch.object(
-                research_replay,"run_many",side_effect=AssertionError("price replay called")):
+    def test_unnamed_single_replay_rejected_before_any_read(self):
+        with self.forbidden_reads(), patch.object(Path, "open", side_effect=AssertionError("unexpected open")):
             with self.assertRaises(ValueError):
                 research_replay.run(self.w,self.c)
-            self.assertEqual(reads.call_count,1)
+
+    def test_explicit_month_cannot_authorize_unnamed_inputs(self):
+        for w,c in ((self.w,self.c),(self.w/"2024/12",self.c),
+                    (self.w,self.c/"2024/12")):
+            for runner in (research_replay.run, research_replay.run_many):
+                with self.subTest(w=w,c=c,runner=runner), self.forbidden_reads(), patch.object(
+                        Path,"open",side_effect=AssertionError("unexpected open")):
+                    with self.assertRaises(ValueError):
+                        if runner is research_replay.run_many:
+                            runner(w,c,{},first=self.dev)
+                        else:
+                            runner(w,c,first=self.dev)
