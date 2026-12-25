@@ -10,6 +10,24 @@
 
 This file is the proposed living navigation and coordination document. Existing [scope](scope.md), [system acceptance](system-acceptance.md), [risk gate](risk-gate.md), protected tests and independently reviewed controls retain authority. Do not interpret this document as modifying them. It consolidates the existing roadmaps, not their evidence or approvals. Promote it to the canonical planning reference after review. The separate Trading--nujoka / Quant Lab project is out of scope. Never read restricted market payloads to update this plan.
 
+## Critical-path execution amendment — 2026-12-25
+
+This scheduling amendment supersedes earlier next-task recommendations, not safety gates or acceptance thresholds. First milestone remains one EURUSD candidate with reproducible after-cost evidence and separately authorized demo acceptance. No candidate is a valid outcome.
+
+Operator evidence: supplemental inventory 582/582, checksum audit 582/582, 55.086 GiB, 1,304,152,745 manifest-recorded ticks; December 2024 structural pilot 6/6, 15,622,474 recounted ticks, 35,650 ticks/s. UTC/calendar qualification remains pending. Dedicated Python 3.12.16 analytics environment: 80 packages, zero known vulnerabilities reported after removal of LightGBM/Pillow/Matplotlib, 16/16 functional revalidation; audit coverage reconciliation outstanding. Lock SHA256 dd7e784ce0b058c683431ba06ad0309023233de8eed2118c393b6bcc23e53ba4. These are operator reports, not independently reproduced evidence.
+
+Priority order:
+1. Inventory draft stack and dependencies; identify integration baseline, conflicts and missing end-to-end synthetic acceptance. No blind merges.
+2. Resolve independent holdout custody/repository protection (issue 13) and actual event-calendar qualification (issue 14); no real research access until authorized.
+3. Qualify minimum necessary EURUSD development inputs and exact executable units/costs; use existing reference validation where adequate.
+4. Integrate preregistered baseline candidate, cash comparator, risk, calendar, execution simulation and supervision; synthetic end-to-end acceptance first.
+5. After independent authorization, evaluate chronological development evidence net of costs and uncertainty; no promotion on inconclusive results.
+6. Separate authorization for demo calibration and acceptance. No live orders.
+
+Defer full supplemental processing, optional ML, MT4/MT5 commercial expansion and nonessential optimization until first milestone needs them. Preserve AT-DQ-004B branch d22139366b5501edbd2a0d9fc4ac2e22a20eee3f (scalar parser and unexecuted tests); do not make accelerated Polars a critical-path prerequisite. Existing reference validation remains available; no relaxation of qualification. Supplemental data is not automatically a strategy input. Quant Lab untouched.
+
+Next action: repository integration dependency audit and concrete synthetic end-to-end gap list. All release gates remain open.
+
 ## 1. Vision and product objective
 
 Build a dependable, risk-governed trading automation platform that eventually allows a user to delegate the day-to-day operation of trading on their own **MetaTrader 5 (MT5) or MetaTrader 4 (MT4) account** within an explicit, revocable mandate. It should observe markets, identify sufficiently supported opportunities, abstain, manage authorized positions, reconcile broker state, recover from failures, and explain each decision. The user retains ownership of the account, control of risk limits, and the ability to pause or revoke authority. No custody, withdrawal capability, guaranteed profit, unrestricted AI authority or promised maximum loss is part of the design.
