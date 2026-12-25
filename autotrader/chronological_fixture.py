@@ -171,3 +171,17 @@ def inspect_fixture_monitoring(directory,store,start,config):
         return inspect_monitoring_receipt(directory,receipt_sha256=start.receipt_sha256,
             intent_id=start.intent.intent_id,config_sha256=config.sha256,
             current_sha256=recovered.sha256,operation_seq=checkpoint)
+
+
+def start_bound_fixture(store, asof_ms, *, decision, **inputs):
+    """New synthetic admission path; never accepts a caller-supplied receipt."""
+    from .bound_risk_receipt import issue_bound_receipt, bound_intent
+    if type(store) is not FixtureStore or store.state() is not None:
+        raise ValueError("fresh fixture store required")
+    receipt = issue_bound_receipt(asof_ms, decision=decision, **inputs)
+    risk = json.loads(receipt.payload)["admission"]["risk"]
+    if risk["allowed"] is not True:
+        return FixtureStart(receipt.sha256, None, risk["reason"])
+    intent = bound_intent(receipt, expected_decision=decision, asof_ms=asof_ms)
+    store.begin(intent, receipt=receipt)
+    return FixtureStart(receipt.sha256, intent, risk["reason"])
