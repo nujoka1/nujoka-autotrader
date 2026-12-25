@@ -126,7 +126,8 @@ def main():
         # Do not log path contents, user data or environment secrets.
         print(json.dumps({"protocol": "holdout_isolation_preflight_v1",
                           "passed": False, "error_type": type(exc).__name__,
-                          "research_authorized": False}), flush=True)
+                          "research_authorized": False,
+                          "trading_authorized": False}), flush=True)
         return 1
     print(json.dumps({"passed": True, **result}), flush=True)
     return 0
