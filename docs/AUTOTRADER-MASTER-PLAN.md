@@ -28,6 +28,10 @@ Defer full supplemental processing, optional ML, MT4/MT5 commercial expansion an
 
 Next action: repository integration dependency audit and concrete synthetic end-to-end gap list. All release gates remain open.
 
+### Integration inventory checkpoint (2026-12-25)
+
+GitHub open PR metadata and commit comparisons inspected. Shared ancestor PR35 f6f4227b9408c252aed656023f72c02fdc3b6c9d. Governance PR49 a6a8d24ee7ba0ed875aaf08316e5e9f08a45e5bd is 16 commits ahead; strategy PR61 eb7d7f07c832615bd3de5cc531e3a3bc596ec214 is 13 commits ahead. Both zero behind ancestor. Returned changed-path sets disjoint. Proposed integration: start from PR49, integrate pinned PR61 on isolated branch; inspect actual merge and run combined synthetic suites before acceptance. No merge to main, no historical access. PR62 commercial mandate, PR66 acquisition receipts, macro acquisition PR23 and scalar validator branch remain separate pending demonstrated need. Review shared interfaces (trial receipts, qualification, sizing, supervisor, candidate acceptance) before end-to-end synthetic replay. No CI or merge result verified in this checkpoint.
+
 ## 1. Vision and product objective
 
 Build a dependable, risk-governed trading automation platform that eventually allows a user to delegate the day-to-day operation of trading on their own **MetaTrader 5 (MT5) or MetaTrader 4 (MT4) account** within an explicit, revocable mandate. It should observe markets, identify sufficiently supported opportunities, abstain, manage authorized positions, reconcile broker state, recover from failures, and explain each decision. The user retains ownership of the account, control of risk limits, and the ability to pause or revoke authority. No custody, withdrawal capability, guaranteed profit, unrestricted AI authority or promised maximum loss is part of the design.
