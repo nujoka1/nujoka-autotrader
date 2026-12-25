@@ -37,6 +37,11 @@ class FixtureStore:
             os.close(self._owner_fd)
             raise
 
+    @property
+    def requires_bound_receipt(self):
+        """Caller-selected receipt policy for this synthetic store."""
+        return self._require_bound_receipt
+
     def _initialize(self,path,*,recover=False):
         if type(recover) is not bool:
             raise ValueError("invalid recovery flag")
