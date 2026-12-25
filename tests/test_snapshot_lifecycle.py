@@ -3,10 +3,16 @@ import copy
 import itertools
 import unittest
 from autotrader.snapshot_lifecycle import Lifecycle, State, classify_recovery
+from autotrader.snapshot_plan import SnapshotPlan
+
+
+def plan():
+    return SnapshotPlan.from_inventory([dict(month="2024-12", expected_sha256="a"*64,
+                                             expected_bytes=10)])
 
 
 def evidence():
-    return dict(inventory_complete=True, permissions_checked=True,
+    return dict(plan_sha256=plan().fingerprint, inventory_complete=True, permissions_checked=True,
                 storage_checked=True, development_only=True, synthetic_only=True,
                 inventory=[dict(month='2024-12', expected_sha256='a'*64,
                                 staged_sha256='a'*64, source_before_sha256='a'*64,
@@ -16,7 +22,7 @@ def evidence():
 
 class SnapshotLifecycleTests(unittest.TestCase):
     def verifying(self):
-        return Lifecycle().advance(State.STAGING).advance(State.VERIFYING)
+        return Lifecycle.begin(plan()).advance(State.STAGING).advance(State.VERIFYING)
 
     def test_valid_path_and_denials(self):
         record = self.verifying().advance(State.VERIFIED, evidence())
@@ -28,12 +34,16 @@ class SnapshotLifecycleTests(unittest.TestCase):
                 self.assertIs(value, False)
 
     def test_every_transition(self):
-        chain = list(State)[:5]
+        chain = [State.PLANNED, State.STAGING, State.VERIFYING,
+                 State.VERIFIED, State.PUBLISHED]
         legal = set(zip(chain, chain[1:]))
         for source, target in itertools.product(State, repeat=2):
             with self.subTest(source=source, target=target):
                 from autotrader.snapshot_lifecycle import validate_evidence
-                r = Lifecycle(source, validate_evidence(evidence()) if source is State.VERIFIED else '')
+                r = Lifecycle(source, validate_evidence(evidence(), plan())
+                              if source in (State.VERIFIED, State.PUBLISHED) else '',
+                              reason='test block' if source is State.BLOCKED else '',
+                              plan=plan(), plan_sha256=plan().fingerprint)
                 result = r.advance(target, evidence() if target in (State.VERIFIED, State.PUBLISHED) else None)
                 self.assertEqual(result.state, target if (source, target) in legal else State.BLOCKED)
 
@@ -53,7 +63,7 @@ class SnapshotLifecycleTests(unittest.TestCase):
     def test_malformed_checks_inventory_and_rows(self):
         cases = []
         for key in evidence():
-            if key != 'inventory':
+            if key not in ('inventory', 'plan_sha256'):
                 for value in (False, 1, 'true', None):
                     item = evidence()
                     item[key] = value
@@ -88,9 +98,9 @@ class SnapshotLifecycleTests(unittest.TestCase):
         self.assertEqual(record.advance(State.PUBLISHED, original).state, State.PUBLISHED)
 
     def test_invalid_states_and_early_evidence(self):
-        self.assertEqual(Lifecycle().advance('STAGING').state, State.BLOCKED)
+        self.assertEqual(Lifecycle.begin(plan()).advance('STAGING').state, State.BLOCKED)
         self.assertEqual(Lifecycle('UNKNOWN').advance(State.STAGING).state, State.BLOCKED)
-        self.assertEqual(Lifecycle().advance(State.STAGING, evidence()).state, State.BLOCKED)
+        self.assertEqual(Lifecycle.begin(plan()).advance(State.STAGING, evidence()).state, State.BLOCKED)
 
     def test_all_interruption_observations(self):
         for state, staged, published in itertools.product(State, (False, True), (False, True)):
