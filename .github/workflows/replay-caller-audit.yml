@@ -1,0 +1,44 @@
+name: Replay caller audit
+on:
+  push:
+    branches: [engineer/at-r002-caller-audit]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6c092e5c485931670caa4928f26b1736a9b9c45d
+          persist-credentials: false
+      - name: Inventory tracked source references
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast
+          import pathlib
+          import subprocess
+          import re
+          expected = "6c092e5c485931670caa4928f26b1736a9b9c45d"
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == expected
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\\0")
+          count = 0
+          for name in sorted(filter(None, paths)):
+              p = pathlib.Path(name)
+              if p.suffix not in {".py", ".sh", ".yaml", ".yml", ".toml", ".service", ".md", ".ini", ".cfg", ".json"}:
+                  continue
+              if p.is_symlink():
+                  raise RuntimeError(f"unexpected symlink: {p}")
+              source = p.read_text(encoding="utf-8")
+              if p.suffix == ".py":
+                  ast.parse(source, filename=name)
+                  count += 1
+              for number, line in enumerate(source.splitlines(), 1):
+                  if re.search(r"research_replay|run_many|infer_month|guard_legacy_unnamed", line):
+                      print(f"{name}:{number}: {line.strip()}")
+          print(f"PYTHON_FILES_PARSED={count}")
+          assert count == 264
+          print("SOURCE INVENTORY COMPLETE; manual classification and dynamic dispatch review required")
+          PY
