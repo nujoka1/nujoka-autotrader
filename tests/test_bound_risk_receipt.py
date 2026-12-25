@@ -235,3 +235,11 @@ class BoundReceiptTests(unittest.TestCase):
                 FixtureStore(path, recover=True, require_bound_receipt=True)
             with self.assertRaisesRegex(ValueError, "unsupported fixture schema version"):
                 FixtureStore(path, recover=True, require_bound_receipt=True)
+
+    def test_bound_admission_requires_bound_only_store(self):
+        with tempfile.TemporaryDirectory() as root:
+            with FixtureStore(Path(root)/"fixture.db") as store:
+                with self.assertRaisesRegex(ValueError, "bound receipt store required"):
+                    start_bound_fixture(store, NOW, decision=self.decision, **self.args)
+                self.assertIsNone(store.state())
+                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM fixture_receipt").fetchone(), (0,))
