@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f1605eda2a441f135e70ef4c001a276548225c36
+          ref: 9bb2c5070ee69d3e22d858e382330af7a262eeae
           persist-credentials: false
       - name: Inventory tracked source references
         shell: bash
@@ -21,7 +21,7 @@ jobs:
           import pathlib
           import subprocess
           import re
-          expected = "f1605eda2a441f135e70ef4c001a276548225c36"
+          expected = "9bb2c5070ee69d3e22d858e382330af7a262eeae"
           assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == expected
           paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split(chr(0))
           count = 0
@@ -36,7 +36,7 @@ jobs:
                   ast.parse(source, filename=name)
                   count += 1
               for number, line in enumerate(source.splitlines(), 1):
-                  if re.search(r"import_csv|guard_legacy_unnamed|history_cli|autotrader.history|from .history import", line):
+                  if re.search(r"import_csv|guard_legacy_unnamed|history_cli|autotrader.history|from .history import|read_text|open\(", line):
                       print(f"{name}:{number}: {line.strip()}")
           print(f"PYTHON_FILES_PARSED={count}")
           assert count == 264
