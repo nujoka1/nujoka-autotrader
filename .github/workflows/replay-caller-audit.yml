@@ -23,7 +23,7 @@ jobs:
           import re
           expected = "6c092e5c485931670caa4928f26b1736a9b9c45d"
           assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == expected
-          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\\0")
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split(chr(0))
           count = 0
           for name in sorted(filter(None, paths)):
               p = pathlib.Path(name)
