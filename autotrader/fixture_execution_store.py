@@ -369,6 +369,9 @@ class FixtureStore:
     def _receipt_intent(receipt, side):
         from .execution_intent import from_receipt
         from .bound_risk_receipt import recover_bound_intent
+        from .risk_receipt import RiskReceipt
+        if type(receipt) is not RiskReceipt or not receipt.verify_integrity():
+            raise ValueError("invalid receipt integrity")
         if json.loads(receipt.payload).get("protocol") == "bound_risk_receipt_v1":
             return recover_bound_intent(receipt)
         return from_receipt(receipt, side=side)
