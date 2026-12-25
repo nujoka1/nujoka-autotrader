@@ -73,3 +73,39 @@ class BoundReceiptTests(unittest.TestCase):
                 store.db.execute("UPDATE fixture_execution_v1 SET state=?", (json.dumps(state),))
             with self.assertRaises(ValueError):
                 FixtureStore(path, recover=True)
+
+    def test_freshness_exact_boundaries(self):
+        receipt = self.issue()
+        for offset in (0, 1999, 2000):
+            with self.subTest(offset=offset):
+                intent = bound_intent(receipt, expected_decision=self.decision,
+                                      asof_ms=NOW + offset)
+                self.assertEqual(intent.side, self.decision.side)
+        for offset in (-1, 2001):
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                bound_intent(receipt, expected_decision=self.decision,
+                             asof_ms=NOW + offset)
+
+    def test_issuance_rejects_future_and_expired_decisions(self):
+        for offset in (-2001, 1):
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                issue_bound_receipt(
+                    NOW, decision=replace(self.decision, decision_ms=NOW + offset),
+                    **self.args)
+
+    def test_issuance_rejects_context_substitution(self):
+        for decision in (
+            replace(self.decision, quote_sha256="0" * 64),
+            replace(self.decision, candidate_id="other"),
+            replace(self.decision, stop_points=self.decision.stop_points + 1),
+        ):
+            with self.subTest(decision=decision), self.assertRaises(ValueError):
+                issue_bound_receipt(NOW, decision=decision, **self.args)
+
+    def test_malformed_and_oversized_receipts_with_valid_digest(self):
+        from hashlib import sha256
+        for payload in (b"{", b"null", b"{}", b" " * (8 * 1024 * 1024 + 1)):
+            with self.subTest(length=len(payload)), self.assertRaises(ValueError):
+                receipt = replace(self.issue(), payload=payload,
+                                  sha256=sha256(payload).hexdigest())
+                bound_intent(receipt, expected_decision=self.decision, asof_ms=NOW)
