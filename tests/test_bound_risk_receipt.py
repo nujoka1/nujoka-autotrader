@@ -26,12 +26,12 @@ class BoundReceiptTests(unittest.TestCase):
         for side in (-1, 1):
             with self.subTest(side=side), tempfile.TemporaryDirectory() as root:
                 path = Path(root) / "fixture.db"
-                with FixtureStore(path) as store:
+                with FixtureStore(path, require_bound_receipt=True) as store:
                     result = start_bound_fixture(store, NOW,
                         decision=replace(self.decision, side=side), **self.args)
                     self.assertEqual(result.intent.side, side)
                     self.assertFalse(result.trading_authorized)
-                with FixtureStore(path, recover=True) as store:
+                with FixtureStore(path, recover=True, require_bound_receipt=True) as store:
                     self.assertEqual(store.state().intent, result.intent)
                     self.assertTrue(store.state().halted)
 
@@ -65,14 +65,14 @@ class BoundReceiptTests(unittest.TestCase):
     def test_recovery_rejects_reversed_state(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"fixture.db"
-            with FixtureStore(path) as store:
+            with FixtureStore(path, require_bound_receipt=True) as store:
                 start_bound_fixture(store, NOW, decision=self.decision, **self.args)
                 raw = store.db.execute("SELECT state FROM fixture_execution_v1").fetchone()[0]
                 state = json.loads(raw)
                 state["intent"]["side"] *= -1
                 store.db.execute("UPDATE fixture_execution_v1 SET state=?", (json.dumps(state),))
             with self.assertRaises(ValueError):
-                FixtureStore(path, recover=True)
+                FixtureStore(path, recover=True, require_bound_receipt=True)
 
     def test_freshness_exact_boundaries(self):
         receipt = self.issue()
@@ -156,3 +156,50 @@ class BoundReceiptTests(unittest.TestCase):
         self.assertFalse(receipt.trading_authorized)
         with self.assertRaises(ValueError):
             bound_intent(receipt, expected_decision=self.decision, asof_ms=NOW + 2001)
+
+    def test_bound_store_rejects_missing_and_legacy_receipts(self):
+        from autotrader.execution_intent import from_receipt
+        receipt = self.issue()
+        intent = bound_intent(receipt, expected_decision=self.decision, asof_ms=NOW)
+        legacy = record_admission(NOW, **self.args)
+        legacy_intent = from_receipt(legacy, side=-1)
+        with tempfile.TemporaryDirectory() as root:
+            with FixtureStore(Path(root)/"fixture.db", require_bound_receipt=True) as store:
+                for candidate, evidence in ((intent, None), (legacy_intent, legacy)):
+                    with self.assertRaisesRegex(ValueError, "bound receipt required"):
+                        store.begin(candidate, receipt=evidence)
+                    self.assertIsNone(store.state())
+                    self.assertEqual(store.db.execute("SELECT COUNT(*) FROM fixture_receipt").fetchone()[0], 0)
+                store.begin(intent, receipt=receipt)
+                self.assertEqual(store.state().intent, intent)
+
+    def test_bound_recovery_rejects_removed_receipt(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"fixture.db"
+            with FixtureStore(path, require_bound_receipt=True) as store:
+                start_bound_fixture(store, NOW, decision=self.decision, **self.args)
+                with store.transaction():
+                    store.db.execute("DELETE FROM fixture_receipt")
+                    store.db.execute("UPDATE fixture_execution_v1 SET receipt_required=0")
+            with self.assertRaisesRegex(ValueError, "bound receipt required"):
+                FixtureStore(path, recover=True, require_bound_receipt=True)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT halted FROM fixture_execution_v1").fetchone(), (1,))
+
+    def test_bound_recovery_rejects_valid_legacy_store(self):
+        import sqlite3
+        from autotrader.execution_intent import from_receipt
+        legacy = record_admission(NOW, **self.args)
+        intent = from_receipt(legacy, side=-1)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"fixture.db"
+            with FixtureStore(path) as store:
+                store.begin(intent, receipt=legacy)
+            with self.assertRaisesRegex(ValueError, "bound receipt required"):
+                FixtureStore(path, recover=True, require_bound_receipt=True)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT halted FROM fixture_execution_v1").fetchone(), (1,))
+            with FixtureStore(path, recover=True) as store:
+                self.assertEqual(store.state().intent, intent)
+                self.assertTrue(store.state().halted)
