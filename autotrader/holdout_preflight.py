@@ -58,7 +58,7 @@ def _require_synthetic_path(path):
 
 
 def verify_development_canary(path):
-    """Require a readable, operator-owned, nonwritable synthetic regular file."""
+    """Require an empty, readable, operator-owned, nonwritable synthetic regular file."""
     _require_synthetic_path(path)
     # All ancestors inside the development root must be operator-controlled;
     # a separate service identity must not be able to change their bindings.
@@ -77,7 +77,9 @@ def verify_development_canary(path):
                 or meta.st_nlink != 1 or meta.st_mode & 0o022
                 or os.access(path, os.W_OK, effective_ids=True)):
             raise ValueError("development canary is not protected")
-        # Opening is sufficient to verify read permission. Do not read bytes.
+        if meta.st_size != 0:
+            raise ValueError("development canary is not empty")
+        # Opening and fstat verify permission and emptiness. Do not read bytes.
     finally:
         os.close(fd)
 
@@ -126,7 +128,8 @@ def main():
         # Do not log path contents, user data or environment secrets.
         print(json.dumps({"protocol": "holdout_isolation_preflight_v1",
                           "passed": False, "error_type": type(exc).__name__,
-                          "research_authorized": False}), flush=True)
+                          "research_authorized": False,
+                          "trading_authorized": False}), flush=True)
         return 1
     print(json.dumps({"passed": True, **result}), flush=True)
     return 0
