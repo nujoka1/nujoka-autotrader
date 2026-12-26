@@ -28,8 +28,8 @@ class PipelineIntegration(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)
-        self.raw=self.root/"raw"
-        self.raw.mkdir()
+        self.raw=self.root/"raw/2016/12"
+        self.raw.mkdir(parents=True)
         self.start=date(2016,12,1)
         self.stop=date(2016,12,31)
         self.t0=datetime(2016,12,1,tzinfo=timezone.utc)
