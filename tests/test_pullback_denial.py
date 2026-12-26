@@ -1,5 +1,6 @@
 """Synthetic denial evidence and restart tests; never reads market history."""
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -40,6 +41,61 @@ class DenialStoreTests(TestCase):
                 self.fail("duplicate claim")
         self.assert_blocked("MISSING_OR_AMBIGUOUS_BLOCKED", policy="b"*64)
 
+    def test_idempotent_final_and_reopened_confirmation(self):
+        probe = ProbeResult(True, True, "persistent_halt")
+        with self.store.begin("case", POLICY) as finish:
+            claim = next(self.root.iterdir())
+            begin = json.loads((claim / "begin.json").read_bytes())
+            self.assertEqual(begin["state"], "blocked_before_supervisor_evidence")
+            self.assertEqual(begin["order_state"], "no_order_created")
+            self.assertFalse(begin["retry_authorized"])
+            finish(probe)
+            final = claim / "denied.json"
+            original = final.read_bytes()
+            inode = final.stat().st_ino
+            mtime = final.stat().st_mtime_ns
+            finish(probe)
+            with self.assertRaises(ValueError):
+                finish(ProbeResult(False, False, "conflict"))
+        reopened = DenialStore(self.root)
+        self.assertEqual(reopened.confirm_denial("case", POLICY, probe).status,
+                         "DENIED_RECORDED")
+        with self.assertRaises(ValueError):
+            reopened.confirm_denial("case", POLICY, ProbeResult(False, False, "conflict"))
+        self.assertEqual(final.read_bytes(), original)
+        self.assertEqual(final.stat().st_ino, inode)
+        self.assertEqual(final.stat().st_mtime_ns, mtime)
+        self.assertEqual(set(os.listdir(claim)), {"begin.json", "denied.json"})
+        receipt = json.loads(original)
+        self.assertEqual(receipt["state"], "rejected_by_supervisor")
+        self.assertEqual(receipt["order_state"], "no_order_created")
+        self.assertFalse(receipt["retry_authorized"])
+
+    def test_confirmation_cannot_finalize_interruption(self):
+        probe = ProbeResult(False, False, "fixture")
+        with self.store.begin("case", POLICY):
+            pass
+        claim = next(self.root.iterdir())
+        with self.assertRaises(ValueError):
+            DenialStore(self.root).confirm_denial("case", POLICY, probe)
+        self.assertEqual(set(os.listdir(claim)), {"begin.json"})
+        self.assert_blocked("INTERRUPTED_BLOCKED")
+
+    def test_identical_write_after_failed_final_sync(self):
+        probe = ProbeResult(False, False, "fixture")
+        with self.store.begin("case", POLICY) as finish:
+            real_fsync = os.fsync
+            with patch("autotrader.pullback_denial.os.fsync", side_effect=OSError("fixture")):
+                with self.assertRaises(OSError):
+                    finish(probe)
+            final = next(self.root.iterdir()) / "denied.json"
+            original = final.read_bytes()
+            with patch("autotrader.pullback_denial.os.fsync", wraps=real_fsync) as sync:
+                finish(probe)
+                self.assertGreaterEqual(sync.call_count, 2)
+            self.assertEqual(final.read_bytes(), original)
+        self.assert_blocked("DENIED_RECORDED")
+
     def test_missing_malformed_and_partial_evidence(self):
         self.assert_blocked("MISSING_OR_AMBIGUOUS_BLOCKED")
         name = hashlib.sha256(b"case").hexdigest()
@@ -70,6 +126,12 @@ with DenialStore(sys.argv[1]).begin(sys.argv[2], 'a'*64) as finish:
                                timeout=10, check=False)
             self.assertEqual(r.returncode, 17)
             self.assert_blocked(status, case)
+            if case == "completed":
+                result = DenialStore(self.root).confirm_denial(
+                    case, POLICY, ProbeResult(False, False, "fixture"))
+                self.assertEqual(result.status, "DENIED_RECORDED")
+                self.assertFalse(result.retry_authorized)
+                self.assertFalse(result.trading_authorized)
             with self.assertRaises(FileExistsError):
                 with DenialStore(self.root).begin(case, POLICY):
                     self.fail("restarted claim")
@@ -80,7 +142,7 @@ with DenialStore(sys.argv[1]).begin(sys.argv[2], 'a'*64) as finish:
         claim = next(self.root.iterdir())
         final = claim / "denied.json"
         original = final.read_bytes()
-        final.write_bytes(original.replace(b'"DENIED"', b'"APPROVED"'))
+        final.write_bytes(original.replace(b'"rejected_by_supervisor"', b'"APPROVED"'))
         self.assert_blocked("MISSING_OR_AMBIGUOUS_BLOCKED")
         final.write_bytes(original)
         alias = self.root / "alias"
