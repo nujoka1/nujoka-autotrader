@@ -74,6 +74,21 @@ def _not_alias(path, *, directory=False):
             raise ValueError("partition artifact must be a regular single-link file")
 
 
+def require_named_partitions(first, *paths):
+    """Require every partition's lexical YYYY/MM binding before metadata access.
+
+    This is a date admission check, not independent custody or OS isolation.
+    Missing but correctly named output partitions are permitted.
+    """
+    development_month(first)
+    for path in paths:
+        named = path_month(path)
+        if named is None:
+            raise ValueError("explicit development YYYY/MM partition required")
+        if named != first:
+            raise ValueError("partition path does not match development month")
+
+
 def guard_paths(path, first, filenames):
     """Validate date binding and prohibit aliases and nonregular artifacts before opening files."""
     development_month(first)
