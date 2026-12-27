@@ -235,6 +235,10 @@ class LossJournal:
         elif not root.is_dir():
             raise ValueError("existing dedicated journal required")
         try:
+            opening_root=root.lstat()
+            if not stat.S_ISDIR(opening_root.st_mode):
+                raise ValueError("invalid fixture journal directory")
+            self._opened_root_identity=(opening_root.st_dev,opening_root.st_ino)
             flags=os.O_RDWR|os.O_NOFOLLOW
             if not recover:
                 flags|=os.O_CREAT|os.O_EXCL
@@ -409,6 +413,32 @@ class LossJournal:
         return LossSnapshot(s.checkpoint,self._genesis["journal_id"],self._genesis["scope_sha256"],
                             self._genesis["mode"],s.streak,s.latched,s.hold,
                             s.active["case_id"] if s.active else None,len(s.closed),s.last_ms)
+
+    def storage_identity(self):
+        """Read-only binding to the opened private directory and held owner lock.
+
+        For the cooperative local fixture model, not independent custody or
+        protection against a privileged/same-UID actor changing storage.
+        """
+        self._check_open()
+        if self._root.resolve()!=self._root:
+            raise ValueError("journal path changed or linked")
+        fd=os.open(self._root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            root=os.fstat(fd)
+            held=os.fstat(self._fd)
+            named=os.stat("owner.lock",dir_fd=fd,follow_symlinks=False)
+            if ((root.st_dev,root.st_ino)!=self._opened_root_identity
+                    or root.st_uid!=os.geteuid() or stat.S_IMODE(root.st_mode)!=0o700
+                    or not stat.S_ISREG(held.st_mode) or held.st_nlink!=1
+                    or held.st_uid!=os.geteuid() or stat.S_IMODE(held.st_mode)!=0o600
+                    or not stat.S_ISREG(named.st_mode) or named.st_nlink!=1
+                    or (named.st_dev,named.st_ino)!=(held.st_dev,held.st_ino)):
+                raise ValueError("journal directory or held owner lock changed")
+            return {"path":str(self._root),"device":root.st_dev,"inode":root.st_ino,
+                    "owner_lock_device":held.st_dev,"owner_lock_inode":held.st_ino}
+        finally:
+            os.close(fd)
 
     def entry_blocker(self,case_id,now_ms):
         s=self.snapshot()
