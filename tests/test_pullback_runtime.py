@@ -260,3 +260,88 @@ with LossJournal(base / "pullback-loss-fixture", journal_id="child-fixture",
             self.assertEqual(result.status, expected_status)
             self.assertFalse(result.retry_authorized)
             self.assertFalse(result.trading_authorized)
+
+    def test_identical_snapshot_in_distinct_journal_is_rejected(self):
+        digest = self.provision()
+        original = self.journal.snapshot()
+        other = self.base / "other"
+        other.mkdir(mode=0o700)
+        substitute = LossJournal(other / "pullback-loss-fixture",
+                                 journal_id=original.journal_id,
+                                 scope_sha256=original.scope_sha256, mode=original.mode,
+                                 reset_key=KEY, now_ms=original.last_ms)
+        self.addCleanup(substitute.close)
+        self.assertEqual(substitute.snapshot(), original)
+        self.assertNotEqual(substitute.storage_identity(), self.journal.storage_identity())
+        with patch.object(SupervisorChannel, "check", return_value=PROBE) as probe:
+            with self.assertRaisesRegex(ValueError, "storage identity changed"):
+                runtime.run(self.root, expected_plan_sha256=digest, journal=substitute,
+                            channel=self.channel)
+            probe.assert_not_called()
+            self.assertFalse((self.root / "attempt").exists())
+            self.assertEqual(self.run_case(digest).status, "rejected_by_supervisor")
+            probe.assert_called_once()
+        self.assertEqual(self.journal.snapshot(), original)
+        self.assertEqual(substitute.snapshot(), original)
+
+    def test_open_journal_path_replacement_is_rejected(self):
+        import shutil
+        digest = self.provision()
+        path = self.base / "pullback-loss-fixture"
+        relocated = self.base / "old-journal"
+        path.rename(relocated)
+        shutil.copytree(relocated, path)
+        path.chmod(0o700)
+        # The object still reports the old cached snapshot.
+        self.assertEqual(self.journal.snapshot().checkpoint, self.checkpoint)
+        with patch.object(SupervisorChannel, "check") as probe:
+            with self.assertRaisesRegex(ValueError, "directory or held owner lock changed"):
+                self.run_case(digest)
+            probe.assert_not_called()
+        self.assertFalse((self.root / "attempt").exists())
+
+    def test_replaced_owner_lock_is_rejected(self):
+        import os
+        digest = self.provision()
+        path = self.base / "pullback-loss-fixture" / "owner.lock"
+        path.rename(path.with_name("owner.old"))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        with patch.object(SupervisorChannel, "check") as probe:
+            with self.assertRaisesRegex(ValueError, "directory or held owner lock changed"):
+                self.run_case(digest)
+            probe.assert_not_called()
+        self.assertFalse((self.root / "attempt").exists())
+
+    def test_journal_replacement_after_claim_blocks_before_evaluation(self):
+        digest = self.provision()
+        generate_real = runtime.generate
+        def replace_lock(*args):
+            tape = generate_real(*args)
+            path = self.base / "pullback-loss-fixture" / "owner.lock"
+            path.unlink()
+            path.touch(mode=0o600)
+            return tape
+        with patch.object(runtime, "generate", side_effect=replace_lock), \
+                patch.object(SupervisorChannel, "check") as probe:
+            with self.assertRaisesRegex(ValueError, "directory or held owner lock changed"):
+                self.run_case(digest)
+            probe.assert_not_called()
+        self.assertEqual(self.recovery(digest).status, "interrupted_blocked")
+        with self.assertRaises(ValueError):
+            self.run_case(digest)
+
+    def test_legacy_plan_without_storage_binding_fails_closed(self):
+        self.provision()
+        target = self.root / "plan.json"
+        plan = json.loads(target.read_bytes())
+        del plan["loss_storage"]
+        plan["protocol"] = "pullback_one_shot_runtime_v1"
+        target.write_bytes(runtime._encode(plan))
+        digest = runtime._sha(plan)
+        with patch.object(SupervisorChannel, "check") as probe:
+            with self.assertRaises(ValueError):
+                self.run_case(digest)
+            probe.assert_not_called()
+        self.assertEqual(self.recovery(digest).status, "missing_or_ambiguous_blocked")
+        self.assertFalse((self.root / "attempt").exists())

@@ -10,13 +10,16 @@ does not alter their historical behavior or route any CLI/service to execution.
 Provisioning is explicit and requires an existing empty owner-private 0700
 directory. The plan freezes the registered generated scene/scenario, fixed
 primary candidate via the specification digest, exact tape and policy
-digests, full loss-journal snapshot, and absolute path/device/inode of the
-runtime root. The returned plan SHA256 must be retained externally. Neither
+digests, full loss-journal snapshot, absolute path/device/inode of the runtime root,
+and the loss-journal's opened directory and held owner-lock identities.
+The latter binds the journal's absolute path, directory device/inode and
+owner-lock device/inode, validated against the held file descriptor and
+named nonlinked private lock. The returned plan SHA256 must be retained externally. Neither
 startup nor recovery provisions, repairs or overwrites the plan. One root
 supports one execution attempt. The case ID is derived from the plan digest.
 
-Startup checks the externally retained digest, stable root and loss
-checkpoint, then exclusively creates and syncs the attempt directory and
+Startup checks the externally retained digest, stable root, loss checkpoint
+and loss storage identity, then exclusively creates and syncs the attempt directory and
 blocked begin receipt before generating/evaluating market events. No arbitrary
 market tape or account inputs are accepted; the repository's scripted fixture
 generator and fixed account are reused. The persistent pre-fill adapter
@@ -31,7 +34,12 @@ Recovery is read-only, requires the same externally retained digest and
 matches the terminal receipt checksum and supervisor denial evidence when
 applicable. It never advances or repairs an interrupted claim. No retry is
 permitted even when recovery reports a complete rejection. The observed
-loss checkpoint is checked before and after execution; recovery classifies
+loss snapshot and storage binding are checked during provisioning, before
+claim, after tape generation, before each candidate event and before terminal
+publication. A same-snapshot journal at another path, substituted directory,
+or replaced ownership lock is rejected. Version 1 runtime plans without the
+storage binding fail closed; no migration or automatic reprovisioning.
+Recovery does not open or validate the journal's current storage; recovery classifies
 receipt evidence only, not current live account or journal reconciliation.
 
 Limitations: cooperative trusted local filesystem and process, exact code

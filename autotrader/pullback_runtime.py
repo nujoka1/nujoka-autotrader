@@ -21,7 +21,7 @@ from .supervisor_channel import SupervisorChannel, ProbeResult
 from .pullback_supervised import PROTOCOL as SUPERVISED
 from .pullback_denial import PROTOCOL as DENIAL
 
-PROTOCOL = "pullback_one_shot_runtime_v1"
+PROTOCOL = "pullback_one_shot_runtime_v2"
 DENIAL_FLAGS = {"trading_authorized": False, "retry_authorized": False,
                 "order_state": "no_order_created"}
 
@@ -58,6 +58,17 @@ def _snapshot(journal):
     return asdict(snap)
 
 
+def _journal_context(journal):
+    return {"loss_snapshot": _snapshot(journal),
+            "loss_storage": journal.storage_identity()}
+
+
+def _check_journal(journal, plan):
+    if _encode(_journal_context(journal)) != _encode({
+            "loss_snapshot": plan["loss_snapshot"], "loss_storage": plan["loss_storage"]}):
+        raise ValueError("loss journal checkpoint or storage identity changed")
+
+
 def _policy(tape, scenario, journal):
     base = LossGatedPullbackExecutionCase(
         PRIMARY, scenario.costs, scenario.timing, tape.timeline,
@@ -79,14 +90,15 @@ def provision(root, *, scene, scenario, journal):
     with _directory(root) as fd:
         if os.listdir(fd):
             raise ValueError("fresh private runtime directory required")
-        snapshot = _snapshot(journal)
+        context = _journal_context(journal)
         tape = generate(sc, cfg)
         plan = {"protocol": PROTOCOL, **DENIAL_FLAGS, "binding": _binding(root, fd),
                 "scene": scene, "scenario": scenario,
                 "specification_sha256": identity(specification()),
                 "tape_sha256": tape.sha256,
                 "policy_sha256": _policy(tape, cfg, journal),
-                "loss_snapshot": snapshot}
+                **context}
+        _check_journal(journal, plan)
         _write(fd, "plan.json", plan)
         return _sha(plan)
 
@@ -96,7 +108,7 @@ def _plan(root, fd, expected):
         raise ValueError("externally retained plan digest required")
     plan = _read(fd, "plan.json")
     keys = {"protocol", *DENIAL_FLAGS, "binding", "scene", "scenario",
-            "specification_sha256", "tape_sha256", "policy_sha256", "loss_snapshot"}
+            "specification_sha256", "tape_sha256", "policy_sha256", "loss_snapshot", "loss_storage"}
     if (type(plan) is not dict or set(plan) != keys or _sha(plan) != expected
             or plan["protocol"] != PROTOCOL
             or any(_encode(plan[k]) != _encode(v) for k, v in DENIAL_FLAGS.items())
@@ -104,6 +116,14 @@ def _plan(root, fd, expected):
             or plan["specification_sha256"] != identity(specification())
             or not _digest(plan["tape_sha256"]) or not _digest(plan["policy_sha256"])):
         raise ValueError("runtime plan mismatch")
+    storage = plan["loss_storage"]
+    if (type(storage) is not dict
+            or set(storage) != {"path", "device", "inode", "owner_lock_device", "owner_lock_inode"}
+            or type(storage["path"]) is not str
+            or not Path(storage["path"]).is_absolute()
+            or any(type(storage[k]) is not int or storage[k] < 0 for k in
+                   ("device", "inode", "owner_lock_device", "owner_lock_inode"))):
+        raise ValueError("invalid loss storage binding")
     _indices(plan["scene"], plan["scenario"])
     return plan
 
@@ -156,9 +176,9 @@ def run(root, *, expected_plan_sha256, journal, channel):
     expected = expected_plan_sha256
     with _directory(root) as fd:
         plan = _plan(root, fd, expected)
-        if (set(os.listdir(fd)) != {"plan.json"}
-                or _snapshot(journal) != plan["loss_snapshot"]):
-            raise ValueError("runtime already used or loss checkpoint changed")
+        if set(os.listdir(fd)) != {"plan.json"}:
+            raise ValueError("runtime already used")
+        _check_journal(journal, plan)
         os.mkdir("attempt", 0o700, dir_fd=fd)
         os.fsync(fd)
         with _directory("attempt", parent=fd) as attempt:
@@ -168,6 +188,7 @@ def run(root, *, expected_plan_sha256, journal, channel):
             tape = generate(scene, cfg)
             if tape.sha256 != plan["tape_sha256"]:
                 raise ValueError("generated tape changed")
+            _check_journal(journal, plan)
             case = PersistentDenyOnlyPullbackCase(
                 PRIMARY, cfg.costs, cfg.timing, tape.timeline, journal=journal,
                 case_id=_case_id(expected), channel=channel, denial_store=DenialStore(root))
@@ -175,6 +196,7 @@ def run(root, *, expected_plan_sha256, journal, channel):
             _check_report(report, plan, expected)
             count = 0
             for event in tape.events:
+                _check_journal(journal, plan)
                 if type(event) is CompletedMid:
                     report = case.update_m1(event, asof_ms=event.available_ms)
                 elif type(event) is TimedQuote:
@@ -185,8 +207,7 @@ def run(root, *, expected_plan_sha256, journal, channel):
                 _check_report(report, plan, expected)
                 if report.status == "entry_rejected":
                     break
-            if _snapshot(journal) != plan["loss_snapshot"]:
-                raise ValueError("loss checkpoint changed during deny-only run")
+            _check_journal(journal, plan)
             if report.status == "entry_rejected":
                 if report.supervisor_probe is None and report.reason != "denial_evidence_unavailable":
                     state = "rejected_before_supervisor"
