@@ -36,8 +36,13 @@ applicable. It never advances or repairs an interrupted claim. No retry is
 permitted even when recovery reports a complete rejection. The observed
 loss snapshot and storage binding are checked during provisioning, before
 claim, after tape generation, before each candidate event and before terminal
-publication. A same-snapshot journal at another path, substituted directory,
-or replaced ownership lock is rejected. Version 1 runtime plans without the
+publication. Storage identity checks also replay the entire existing journal
+record chain and compare it with the held checkpoint; a cached snapshot alone
+is not evidence. Corrupted, deleted or unexpected added records, a same-snapshot
+journal at another path, substituted directory, or replaced ownership lock are
+rejected. Replay failure faults the open journal and no terminal success is
+published. Repeated full replay has cost proportional to journal length per
+event; this bounded synthetic fixture is not a throughput-qualified live runtime. Version 1 runtime plans without the
 storage binding fail closed; no migration or automatic reprovisioning.
 Recovery does not open or validate the journal's current storage; recovery classifies
 receipt evidence only, not current live account or journal reconciliation.

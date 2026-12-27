@@ -415,8 +415,9 @@ class LossJournal:
                             s.active["case_id"] if s.active else None,len(s.closed),s.last_ms)
 
     def storage_identity(self):
-        """Read-only binding to the opened private directory and held owner lock.
+        """Bind the opened directory, held owner lock and verified record chain.
 
+        Replays current records and faults this open journal on replay mismatch.
         For the cooperative local fixture model, not independent custody or
         protection against a privileged/same-UID actor changing storage.
         """
@@ -435,6 +436,7 @@ class LossJournal:
                     or not stat.S_ISREG(named.st_mode) or named.st_nlink!=1
                     or (named.st_dev,named.st_ino)!=(held.st_dev,held.st_ino)):
                 raise ValueError("journal directory or held owner lock changed")
+            self._verified()  # replay records; the cached snapshot alone is not evidence
             return {"path":str(self._root),"device":root.st_dev,"inode":root.st_ino,
                     "owner_lock_device":held.st_dev,"owner_lock_inode":held.st_ino}
         finally:

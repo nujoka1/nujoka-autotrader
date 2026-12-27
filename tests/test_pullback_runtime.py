@@ -345,3 +345,51 @@ with LossJournal(base / "pullback-loss-fixture", journal_id="child-fixture",
             probe.assert_not_called()
         self.assertEqual(self.recovery(digest).status, "missing_or_ambiguous_blocked")
         self.assertFalse((self.root / "attempt").exists())
+
+    def _assert_changed_journal_blocks(self, mutation):
+        digest = self.provision()
+        path = self.base / "pullback-loss-fixture"
+        mutation(path)
+        # Confirm the cached snapshot alone cannot detect this mutation.
+        self.assertEqual(self.journal.snapshot().checkpoint, self.checkpoint)
+        with patch.object(SupervisorChannel, "check", return_value=PROBE) as probe:
+            with self.assertRaises(ValueError):
+                self.run_case(digest)
+            probe.assert_not_called()
+        self.assertFalse((self.root / "attempt").exists())
+        self.assertEqual(self.recovery(digest).status, "missing_or_ambiguous_blocked")
+        with self.assertRaises(ValueError):
+            self.journal.snapshot()  # verified replay permanently faulted the open journal
+
+    def test_corrupt_record_after_provision_blocks_before_probe(self):
+        def corrupt(path):
+            record = path / "00000001.json"
+            row = json.loads(record.read_bytes())
+            row["sha256"] = "0" * 64
+            record.write_bytes(runtime._encode(row))
+        self._assert_changed_journal_blocks(corrupt)
+
+    def test_deleted_record_after_provision_blocks_before_probe(self):
+        self._assert_changed_journal_blocks(lambda path: (path / "00000001.json").unlink())
+
+    def test_added_record_after_provision_blocks_before_probe(self):
+        def add(path):
+            (path / "00000002.json").write_bytes(b"{}")
+        self._assert_changed_journal_blocks(add)
+
+    def test_record_change_after_claim_blocks_before_evaluation(self):
+        digest = self.provision()
+        generate_real = runtime.generate
+        def corrupt(*args):
+            tape = generate_real(*args)
+            record = self.base / "pullback-loss-fixture" / "00000001.json"
+            record.write_bytes(b"{}")
+            return tape
+        with patch.object(runtime, "generate", side_effect=corrupt), \
+                patch.object(SupervisorChannel, "check", return_value=PROBE) as probe:
+            with self.assertRaises(ValueError):
+                self.run_case(digest)
+            probe.assert_not_called()
+        self.assertEqual(self.recovery(digest).status, "interrupted_blocked")
+        with self.assertRaises(ValueError):
+            self.run_case(digest)
