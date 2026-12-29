@@ -5,7 +5,7 @@ from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from .qdm_bulk import months,validate
 from .warehouse import sha
-from .development_boundary import development_month, guard_paths
+from .development_boundary import development_month, guard_paths, require_named_partitions
 from .candle_store import EPOCH,coverage
 from .research_replay import millis
 from .process_history import publish
@@ -30,6 +30,7 @@ def classify(observed,first,last):
 
 def audit_month(raw,warehouse,first,last):
     development_month(first, last)
+    require_named_partitions(first, raw, warehouse)
     guard_paths(raw, first, ("manifest.json", "ticks.csv"))
     guard_paths(warehouse, first, ("manifest.json", "ticks.parquet"))
     import pyarrow.parquet as pq
