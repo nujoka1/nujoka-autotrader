@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import fxpro_continuous as continuous
 from . import fxpro_virtual as virtual
+from . import fxpro_exit_stress as stress
 from . import paper_release_policy as release
 from .market_conditions import TimedQuote
 from .momentum_pullback import CompletedMid
@@ -33,7 +34,8 @@ FLAGS = dict(synthetic_only=True, trading_authorized=False, paper_authorized=Fal
 
 def _implementation():
     hashes = _source_hashes()
-    for name in ("paper_fixture", "fxpro_virtual", "fxpro_continuous", "paper_release_policy", "pullback_denial",
+    for name in ("paper_fixture", "fxpro_virtual", "fxpro_continuous", "fxpro_exit_stress",
+                 "paper_release_policy", "pullback_denial",
                  "pullback_runtime", "supervisor_channel", "supervisor_health",
                  "supervisor_runtime", "supervisor_process", "supervisor_interlock",
                  "supervisor_recovery", "risk_receipt", "signed_trial_review"):
@@ -66,6 +68,7 @@ def _scope(root, fd, scene, scenario, equity, journal, account_ref):
                  implementation_sha256=_implementation())
     if equity == continuous.INITIAL:
         scope["capital"] = capital
+        scope["exit_stress"] = asdict(stress.allowance(cfg.costs, cfg.timing))
     elif account_ref is not None:
         if equity != 100:
             raise ValueError("virtual account requires USD 100")
@@ -135,6 +138,10 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
     def _reserve(self, position):
         return super()._before_fill(position)
 
+    def _exit_budget(self, position, snapshot, *, final):
+        # Only the continuous profile has this additional veto.
+        return True
+
     def _before_fill(self, position):
         if self.challenged:
             raise ValueError("second entry attempt")
@@ -153,6 +160,8 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
         recovery = RecoveryAssessment("synthetic_gross_flat_consistent_halted", False)
         observed = read_clock()
         snapshot = _risk(position, self.quote, self._costs, observed)
+        if not self._exit_budget(position, replace(snapshot, halted=False), final=False):
+            return False
         publish(self.monitor / "worker.json", asdict(Heartbeat(
             observed, 1, observed.monotonic_ms, snapshot.quote_ms)))
         with SupervisorChannel.launch(self.monitor) as channel:
@@ -176,8 +185,9 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
             now = read_clock()
             age = now.monotonic_ms - observed.monotonic_ms
             elapsed = now.utc_ms - observed.utc_ms
-            sizing = assess_stressed(replace(snapshot, halted=False, now_ms=now.utc_ms),
-                                     Policy(), self._costs, symbol="EURUSD", account_currency="USD")
+            current = replace(snapshot, halted=False, now_ms=now.utc_ms)
+            sizing = assess_stressed(current, Policy(), self._costs,
+                                     symbol="EURUSD", account_currency="USD")
             if (now.boot != observed.boot or now.utc_ms >= self.expires_ms
                     or not 0 <= age <= 2000 or not 0 <= elapsed <= 2000
                     or abs(age - elapsed) > 1000 or sizing != position.sizing
@@ -185,10 +195,35 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
                     or halt_status(self.monitor) != "persistent_halt"):
                 self._reject("final_fixture_check_failed")
                 return False
+            if not self._exit_budget(position, current, final=True):
+                return False
             return self._reserve(position)
 
 
 class _ContinuousCase(_GeneratedCase):
+    exit_review = None
+    final_review = None
+    first_stop = None
+    stop_evidence = None
+
+    def _exit_budget(self, position, snapshot, *, final):
+        review = stress.check(snapshot, position, self._costs, self._timing, self.limits)
+        if final:
+            self.final_review = review
+        if final and review != self.exit_review:
+            self._reject("exit_stress_changed")
+            return False
+        self.exit_review = review
+        if not review.allowed:
+            self._reject("exit_stress_" + review.reason)
+            return False
+        return True
+
+    def _request(self, now, reason):
+        if reason == "stop" and self.first_stop is None:
+            self.first_stop = (now, _mark(self.quote, self._position.setup.side))
+        super()._request(now, reason)
+
     @contextmanager
     def _settling(self, position):
         # Keep the original stress envelope for sizing, review and policy hashes.
@@ -204,8 +239,16 @@ class _ContinuousCase(_GeneratedCase):
             return super()._reserve(position)
 
     def _close(self, quote):
-        with self._settling(self._position):
+        position = self._position
+        with self._settling(position):
             super()._close(quote)
+        # Attribution must never delay or veto a protective close.
+        if self._trade.reason == "stop":
+            when, first = self.first_stop
+            side = position.setup.side
+            self.stop_evidence = stress.observed_stop(
+                side, position.stop_points, first, _mark(quote, side), self._trade.exit_points,
+                quote.available_ms - when, self._costs.exit_slippage_points)
 
 
 class _VirtualCase(_GeneratedCase):
@@ -281,6 +324,8 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                 engine = _ContinuousCase if "capital" in scope else _VirtualCase
             case = engine(PRIMARY, cfg.costs, cfg.timing, tape.timeline,
                           journal=journal, case_id=plan["case_id"])
+            if "capital" in scope:
+                case.limits = stress.Allowance(**scope["exit_stress"])
             case.verify, case.monitor, case.expires_ms = verify, monitor, plan["expires_ms"]
             case.inputs = dict(envelope=envelope, expected_plan_sha256=expected_plan_sha256,
                                trust=trust, expected_trust_sha256=expected_trust_sha256,
@@ -322,6 +367,11 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                            trade=_trade_values(report.trade) if closed else None)
             if "capital" in scope:
                 receipt["equity_usd"] = scope["capital"]["balance_usd"]
+                receipt["exit_stress"] = dict(
+                    limits=scope["exit_stress"],
+                    entry=asdict(case.exit_review) if case.exit_review else None,
+                    final=asdict(case.final_review) if case.final_review else None,
+                    **stress.outcome(case.limits, case.final_review, report.trade, case.stop_evidence))
                 continuous.bind(account_ref, scope, receipt, loss)
             elif account_ref is not None:
                 receipt["minimum"] = case.minimum

@@ -22,7 +22,8 @@ mark-to-market, same-day accumulation or overnight settlement is modeled.
 
 The unchanged sizing policy includes 0.25% per trade, 1% daily loss,
 5% drawdown, a 1x internal leverage ceiling and a 50% margin reserve.
-The registered stress envelope still governs sizing. Reservation and
+The registered stress envelope proposes a size. A second exit stress check
+must admit the same size before reservation. Reservation and
 settlement use the same modeled round-trip opening commission described in
 the USD 100 profile, replacing the hypothetical commission and financing.
 Slippage remains in the generated fills. Only first-tier intraday sizes
@@ -34,17 +35,55 @@ The first two scenes deliberately stop out, one long and one short, each
 for 1,000 EUR. All eight remaining scenes per path are refused by the
 consecutive-loss latch before a supervisor challenge. No reset is applied.
 
-| Scenario | Final USD | Maximum settled drawdown USD | Losses above sizing estimate |
+| Scenario | Final USD | Maximum settled drawdown USD | Losses above original estimate |
 | --- | ---: | ---: | ---: |
 | Base | 2497.3859993 | 2.6140007 | 2 of 2 |
 | Adverse costs | 2497.2059993 | 2.7940007 | 0 of 2 |
 | Adverse timing | 2497.1859993 | 2.8140007 | 2 of 2 |
 
-The sizing estimate underestimated four realized fixture losses. Each was
-below the 0.25% budget in this sample. A stop can fill beyond the modeled
-stress allowance. Investigate gap and latency assumptions before relying
-on the estimate. These scripted paths establish neither profitability nor
-broker fill quality. The positive balance-change test checks arithmetic only.
+## Exit stress and the original underestimates
+
+The original sizing estimate understated four of six scripted losses. Its
+stop-gap assumptions were 20 points for base and delayed execution and 40
+for adverse costs. The first executable quote to cross the stop already
+exceeded all three assumptions. Higher cost allowances masked the missing
+gap in the adverse-cost total. A price point here is 0.00001 USD per EUR.
+
+Both sides gave the same point attribution. The gap is the distance from
+the stop to the first crossing bid for a long or ask for a short. Movement
+from that quote to the executable mark at exit is signed, so an improvement
+reduces the loss. Explicit exit slippage is added once. Settlement still
+uses actual generated fills and the opening fee.
+
+| Scenario | First gap | Wait (ms) | Move while waiting | Slippage | Total past stop | Original USD | Revised USD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base | 81 | 100 | 0 | 3 | 84 | 0.96 | 1.81 |
+| Adverse costs | 83 | 100 | 0 | 6 | 89 | 1.57 | 2.22 |
+| Adverse timing | 81 | 400 | 6 | 3 | 90 | 1.00 | 2.00 |
+
+For this generated sensitivity test we chose a round 100-point minimum
+first-gap shock and 5 points per started 100 ms of configured exit delay,
+with at least one interval. We chose these assumptions after seeing the
+fixtures. They are uncalibrated. Coverage on these same six examples is
+a regression check and provides no out-of-sample evidence or loss guarantee.
+
+The account genesis and signed plan bind the allowances. Before the probe
+and again before reservation, the second calculation replaces the original
+gap with max(original gap, 100) plus the drift allowance. All other sizing
+inputs stay fixed. If the proposal no longer fits, the simulator rejects
+it. No outcome, scene direction or future quote is used in that calculation.
+The original estimate remains in trade.stressed_loss_usd for comparison.
+The additional decision and its estimate are in exit_stress.entry and
+exit_stress.final. No estimate changes the realized debit.
+
+A protective exit settles first. A loss exceeding the revised estimate,
+an excessive first gap, adverse movement beyond the drift allowance or
+elapsed wait above the configured latency sets exit_stress.review_required.
+The ledger acknowledges the settled receipt but refuses the next scene.
+Tests perturb only the post-entry quotes to exercise these cases, including
+a delayed quote without additional loss. This version requires fresh v2
+fixtures. A v1 chain cannot continue under changed assumptions. Preserve
+prior evidence separately. Never restart a blocked path with a fresh account.
 
 ## Account and interruption protocol
 
