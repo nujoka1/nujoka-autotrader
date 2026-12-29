@@ -109,7 +109,7 @@ def review(envelope, *, expected_plan_sha256, trust, expected_trust_sha256,
     """Review exact test-signed plan plus typed, caller-supplied observations.
 
     Freshness is checked against a supplied clock, not proved by this function.
-    No positive entry path consumes this result. All errors fail closed.
+    The generated simulator adds independent checks. All errors fail closed.
     """
     try:
         data = _plain(envelope)
