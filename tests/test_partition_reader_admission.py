@@ -34,9 +34,27 @@ class PartitionReaderAdmissionTests(unittest.TestCase):
                 reader()
 
     def test_conflicting_named_partitions_denied_before_contents(self):
-        self.assert_denied(self.readers(Path("synthetic/2024/11"), Path("out")), "does not match")
-        self.assert_denied(self.readers(Path("synthetic"), Path("out/2025/01")), "development")
-        self.assert_denied(self.readers(Path("synthetic/2025/01/nested"), Path("out")), "nested")
+        self.assert_denied(self.readers(Path("synthetic/2024/11"), Path("out/2024/12")), "does not match")
+        self.assert_denied(self.readers(Path("synthetic/2024/12"), Path("out/2025/01")), "development")
+        self.assert_denied(self.readers(Path("synthetic/2025/01/nested"), Path("out/2024/12")), "nested")
+
+    def test_unnamed_or_mixed_partitions_denied_before_any_metadata_or_payload(self):
+        named = Path("fixture/2024/12")
+        unnamed = Path("fixture/unnamed")
+        for source, dest in ((unnamed, unnamed), (named, unnamed), (unnamed, named)):
+            with self.subTest(source=source, dest=dest), patch.object(
+                    Path, "lstat", side_effect=AssertionError("metadata accessed")), patch.object(
+                    Path, "mkdir", side_effect=AssertionError("directory created")):
+                self.assert_denied(self.readers(source, dest), "explicit development YYYY/MM")
+
+    def test_noncanonical_and_traversal_paths_denied_before_contents(self):
+        named = Path("fixture/2024/12")
+        for invalid, message in ((Path("fixture/2024/2"), "invalid development month"),
+                                 (Path("fixture/2024/12/extra"), "nested"),
+                                 (Path("fixture/../2024/12"), "invalid partition path")):
+            with self.subTest(invalid=invalid):
+                self.assert_denied(self.readers(invalid, named), message)
+                self.assert_denied(self.readers(named, invalid), message)
 
     def test_partial_month_denied_before_contents(self):
         self.assert_denied(self.readers(Path("synthetic"), Path("out"), last=date(2024,12,30)), "month end")
@@ -49,32 +67,32 @@ class PartitionReaderAdmissionTests(unittest.TestCase):
             target.mkdir()
             link = root/"redirected"
             link.symlink_to(target, target_is_directory=True)
-            self.assert_denied(self.readers(link/"2024/12", root/"out"), "alias")
-            self.assert_denied(self.readers(root/"input", link/"2024/12"), "alias")
+            self.assert_denied(self.readers(link/"2024/12", root/"out/2024/12"), "alias")
+            self.assert_denied(self.readers(root/"input/2024/12", link/"2024/12"), "alias")
 
     def test_artifact_symlink_denied_even_when_target_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp)/"source"
-            source.mkdir()
+            source = Path(tmp)/"source/2024/12"
+            source.mkdir(parents=True)
             (source/"manifest.json").symlink_to(source/"missing")
-            self.assert_denied(self.readers(source, Path(tmp)/"out"), "alias")
+            self.assert_denied(self.readers(source, Path(tmp)/"out/2024/12"), "alias")
 
     def test_hardlinked_manifest_denied_before_contents(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            source = root/"source"
-            source.mkdir()
+            source = root/"source/2024/12"
+            source.mkdir(parents=True)
             original = root/"synthetic"
             original.write_text("{}")
             os.link(original, source/"manifest.json")
-            self.assert_denied(self.readers(source, root/"out"), "single-link")
+            self.assert_denied(self.readers(source, root/"out/2024/12"), "single-link")
 
     def test_nonregular_manifest_denied_before_contents(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp)/"source"
-            source.mkdir()
+            source = Path(tmp)/"source/2024/12"
+            source.mkdir(parents=True)
             (source/"manifest.json").mkdir()
-            self.assert_denied(self.readers(source, Path(tmp)/"out"), "regular")
+            self.assert_denied(self.readers(source, Path(tmp)/"out/2024/12"), "regular")
 
     def test_each_payload_and_existing_output_is_checked(self):
         cases = (
@@ -86,9 +104,9 @@ class PartitionReaderAdmissionTests(unittest.TestCase):
             for output in (False, True):
                 with self.subTest(fn=fn.__name__, output=output), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
-                    source, dest = root/"source", root/"dest"
-                    source.mkdir()
-                    dest.mkdir()
+                    source, dest = root/"source/2024/12", root/"dest/2024/12"
+                    source.mkdir(parents=True)
+                    dest.mkdir(parents=True)
                     artifact = dest/dest_name if output else source/source_name
                     artifact.symlink_to(root/"missing")
                     kwargs = {"utc_confirmed": True} if utc else {}
@@ -108,9 +126,9 @@ class PartitionReaderAdmissionTests(unittest.TestCase):
         pq = ModuleType("pyarrow.parquet")
         pa.parquet = pq
         with tempfile.TemporaryDirectory() as tmp:
-            source, dest = Path(tmp)/"source", Path(tmp)/"dest"
-            source.mkdir()
-            dest.mkdir()
+            source, dest = Path(tmp)/"source/2024/12", Path(tmp)/"dest/2024/12"
+            source.mkdir(parents=True)
+            dest.mkdir(parents=True)
             manifests = [
                 json.dumps({"start": str(self.first), "end_inclusive": str(self.last), "validation": {}}),
                 json.dumps({"start": "2024-11-01", "end_inclusive": "2024-11-30"}),

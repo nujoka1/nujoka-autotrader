@@ -9,7 +9,7 @@ import shutil
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from .development_boundary import development_month, guard_paths, check_manifest_month
+from .development_boundary import development_month, guard_paths, check_manifest_month, require_named_partitions
 from .processing_lock import lock as processing_lock
 from .qdm_bulk import HEADER, months, validate
 from .price_units import (POINT_SCALE, parse_point_price, parse_source_volume,
@@ -118,6 +118,7 @@ def convert(raw,dest,start,stop,utc_confirmed=False):
     development_month(start, stop)
     if utc_confirmed is not True:
         raise ValueError("explicit UTC provenance confirmation required")
+    require_named_partitions(start, raw, dest)
     guard_paths(raw, start, ("manifest.json", "ticks.csv"))
     guard_paths(dest, start, ("manifest.json", "ticks.parquet"))
     import pyarrow as pa

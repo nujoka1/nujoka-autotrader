@@ -37,14 +37,16 @@ class RegressionTests(unittest.TestCase):
         sleeper.assert_not_called()
     def test_csv_valid(self):
         with TemporaryDirectory() as d:
-            p=Path(d)/"quotes.csv"
+            p=Path(d)/"2024/01/quotes.csv"
+            p.parent.mkdir(parents=True)
             p.write_text("timestamp,bid,ask\n2024-01-15T12:00:00+00:00,1.1,1.1001\n")
             q,h=import_csv(p)
             self.assertEqual(len(q),1)
             self.assertEqual(len(h),64)
     def test_csv_missing_minute(self):
         with TemporaryDirectory() as d:
-            p=Path(d)/"quotes.csv"
+            p=Path(d)/"2024/01/quotes.csv"
+            p.parent.mkdir(parents=True)
             p.write_text("timestamp,bid,ask\n2024-01-15T12:00:00+00:00,1.1,1.1001\n2024-01-15T12:02:00+00:00,1.1,1.1001\n")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "missing minute"):
                 import_csv(p)

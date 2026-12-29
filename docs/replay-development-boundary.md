@@ -40,3 +40,7 @@ strategy, price, cost or risk assumptions and consumes no real data.
 No broker access or service changes. No existing research reports modified.
 Issue #13 remains open until all remaining paths and independent isolation are
 reviewed and verified.
+
+## Reviewed migration proposal — 2026-12-25
+
+Owner approved preparation of an isolated draft PR, not merging. Both disk replay entrypoints now require matching lexical YYYY/MM development partitions even with explicit first. The legacy manifest-first branch is removed. Synthetic pipeline paths are dated; numerical and tamper assertions remain unchanged. The legacy one-read regression expectation is replaced with zero-read rejection and mixed/unnamed explicit-month cases. CI and independent review pending; caller enumeration remains partial. Host isolation H1–H5 and issue #13 remain open. No historical payloads or broker access.

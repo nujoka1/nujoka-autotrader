@@ -77,7 +77,7 @@ class HoldoutCanaryTests(unittest.TestCase):
 
     def test_positive_canary_is_operator_owned_nonwritable_regular_file(self):
         parent = SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=0)
-        marker = SimpleNamespace(st_mode=stat.S_IFREG|0o644,st_uid=0,st_nlink=1)
+        marker = SimpleNamespace(st_mode=stat.S_IFREG|0o644,st_uid=0,st_nlink=1,st_size=0)
         with patch.object(Path,"resolve",return_value=self.path), patch.object(Path,"stat",return_value=parent), patch.object(
                 os,"access",return_value=False), patch.object(os,"open",return_value=42), patch.object(
                 os,"fstat",return_value=marker), patch.object(os,"close") as close:
@@ -99,7 +99,7 @@ class HoldoutCanaryTests(unittest.TestCase):
         parent=SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=0)
         for mode,uid,links in ((stat.S_IFREG|0o666,0,1),(stat.S_IFREG|0o644,1001,1),
                                (stat.S_IFREG|0o644,0,2),(stat.S_IFIFO|0o644,0,1)):
-            marker=SimpleNamespace(st_mode=mode,st_uid=uid,st_nlink=links)
+            marker=SimpleNamespace(st_mode=mode,st_uid=uid,st_nlink=links,st_size=0)
             with self.subTest(marker=marker), patch.object(Path,"resolve",return_value=self.path), patch.object(
                     Path,"stat",return_value=parent), patch.object(os,"access",return_value=False), patch.object(
                     os,"open",return_value=42), patch.object(os,"fstat",return_value=marker), patch.object(os,"close"):

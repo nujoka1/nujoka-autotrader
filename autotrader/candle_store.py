@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from .warehouse import sha, validate_warehouse_manifest, check_parquet, iter_parquet_rows
 from .price_units import DOUBLED_SCALE, quote_x2
-from .development_boundary import development_month, guard_paths
+from .development_boundary import development_month, guard_paths, require_named_partitions
 from .processing_lock import lock as processing_lock
 from .qdm_bulk import months
 
@@ -148,6 +148,7 @@ def validate_candle_manifest(m,warehouse_manifest,start,stop):
 
 def build(source,dest,start,stop):
     development_month(start, stop)
+    require_named_partitions(start, source, dest)
     guard_paths(source, start, ("manifest.json", "ticks.parquet"))
     guard_paths(dest, start, ("manifest.json", *(f"{n}_{side}.csv" for n in PERIODS
                                                  for side in ("bid", "ask", "mid"))))
