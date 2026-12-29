@@ -23,20 +23,24 @@ INITIAL = 2500
 class CapitalRef:
     root: Path
     checkpoint: str
+    warehouse_fixture: bool = False
 
 
-def _genesis(root, fd, scenario, storage, loss):
+def _genesis(root, fd, scenario, storage, loss, warehouse_fixture):
+    if type(warehouse_fixture) is not bool:
+        raise ValueError("explicit fixture selector required")
     _, cfg = _indices(0, scenario)
     _hex(storage)
     _hex(loss)
-    return dict(protocol="continuous_generated_usd_v2", binding=_binding(root, fd),
+    protocol = "continuous_warehouse_fixture_v1" if warehouse_fixture else "continuous_generated_usd_v2"
+    return dict(protocol=protocol, binding=_binding(root, fd),
                 exit_stress=asdict(stress.allowance(cfg.costs, cfg.timing)),
                 scenario=scenario, storage=storage, loss=loss, initial=INITIAL,
                 profile=identity(dict(fx.PROFILE, initial_usd=INITIAL)),
                 policy=identity(asdict(Policy())))
 
 
-def initialize(root, *, journal, scenario):
+def initialize(root, *, journal, scenario, warehouse_fixture=False):
     context = _journal_context(journal)
     snap = journal.snapshot()
     if (snap.mode != "two_loss_latch" or snap.entry_blocker or snap.closed_count
@@ -47,9 +51,9 @@ def initialize(root, *, journal, scenario):
         if os.listdir(fd):
             raise ValueError("fresh private account required")
         record = _genesis(root, fd, scenario, identity(context["loss_storage"]),
-                          identity(context["loss_snapshot"]))
+                          identity(context["loss_snapshot"]), warehouse_fixture)
         _write(fd, "account.json", record)
-        return CapitalRef(root, identity(record))
+        return CapitalRef(root, identity(record), warehouse_fixture)
 
 
 def _state(balance, peak, worst):
@@ -77,7 +81,7 @@ def _begin(previous, plan, scene):
 def _replay(ref, fd, scene, scenario, pending=None):
     _hex(ref.checkpoint)
     record = _read(fd, "account.json")
-    base = _genesis(ref.root, fd, scenario, record["storage"], record["loss"])
+    base = _genesis(ref.root, fd, scenario, record["storage"], record["loss"], ref.warehouse_fixture)
     if identity(record) != identity(base):
         raise ValueError("wrong account genesis")
     head, loss = identity(base), base["loss"]
@@ -205,7 +209,7 @@ def verify_final(ref, scope, receipt):
     if (ref.checkpoint != receipt["capital_previous"]
             or identity(_outcome(ref, scope, receipt)) != receipt["capital_checkpoint"]):
         raise ValueError("mismatched account receipt")
-    new = CapitalRef(ref.root, receipt["capital_checkpoint"])
+    new = replace(ref, checkpoint=receipt["capital_checkpoint"])
     with _directory(_root(ref.root)) as fd:
         _replay(new, fd, scope["scene"] + 1, scope["scenario"])
     return new
