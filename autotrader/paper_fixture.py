@@ -1,10 +1,12 @@
 """One isolated generated EURUSD round trip. No order or rearm interface."""
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from decimal import Decimal
 from hashlib import sha256
 import os
 from pathlib import Path
 
+from . import fxpro_continuous as continuous
 from . import fxpro_virtual as virtual
 from . import paper_release_policy as release
 from .market_conditions import TimedQuote
@@ -31,7 +33,7 @@ FLAGS = dict(synthetic_only=True, trading_authorized=False, paper_authorized=Fal
 
 def _implementation():
     hashes = _source_hashes()
-    for name in ("paper_fixture", "fxpro_virtual", "paper_release_policy", "pullback_denial",
+    for name in ("paper_fixture", "fxpro_virtual", "fxpro_continuous", "paper_release_policy", "pullback_denial",
                  "pullback_runtime", "supervisor_channel", "supervisor_health",
                  "supervisor_runtime", "supervisor_process", "supervisor_interlock",
                  "supervisor_recovery", "risk_receipt", "signed_trial_review"):
@@ -41,14 +43,18 @@ def _implementation():
 
 
 def _scope(root, fd, scene, scenario, equity, journal, account_ref):
-    if type(equity) is not int or equity not in (100, 10000):
+    if type(equity) is not int or equity not in (100, continuous.INITIAL, 10000):
         raise ValueError("unsupported generated equity")
     sc, cfg = _indices(scene, scenario)
     tape = generate(sc, cfg)
     context = _journal_context(journal)
     loss = journal.snapshot()
-    if (loss.checkpoint.sequence != 1 or loss.closed_count or loss.entry_blocker
-            or loss.mode != "two_loss_latch" or loss.last_ms > tape.events[0].available_ms):
+    if (loss.mode != "two_loss_latch" or loss.last_ms > tape.events[0].available_ms
+            or loss.restart_hold or loss.checkpoint.sequence != 1 + 2 * loss.closed_count):
+        raise ValueError("invalid fixture loss history")
+    if equity == continuous.INITIAL:
+        capital = continuous.inspect(account_ref, scene, scenario, context)
+    elif loss.closed_count or loss.entry_blocker:
         raise ValueError("fresh two-loss fixture journal required")
     candidate = LossGatedPullbackExecutionCase(
         PRIMARY, cfg.costs, cfg.timing, tape.timeline, journal=journal,
@@ -58,7 +64,9 @@ def _scope(root, fd, scene, scenario, equity, journal, account_ref):
                  specification_sha256=release.identity(specification()),
                  candidate_sha256=candidate, tape_sha256=tape.sha256,
                  implementation_sha256=_implementation())
-    if account_ref is not None:
+    if equity == continuous.INITIAL:
+        scope["capital"] = capital
+    elif account_ref is not None:
         if equity != 100:
             raise ValueError("virtual account requires USD 100")
         scope["virtual"] = virtual.inspect(account_ref, scene, scenario)
@@ -124,6 +132,9 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
     challenged = False
     evidence = None
 
+    def _reserve(self, position):
+        return super()._before_fill(position)
+
     def _before_fill(self, position):
         if self.challenged:
             raise ValueError("second entry attempt")
@@ -132,9 +143,9 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
         report = self.report()
         loss = self._journal.snapshot()
         # This isolated simulator has no external orders or other position store.
-        # Genesis, no reservation and an empty engine establish both sides flat.
-        if (loss.checkpoint.sequence != 1 or loss.active_case_id is not None
-                or loss.closed_count or report.position is not None or report.trade is not None
+        # verify() binds the flat journal to its signed opening checkpoint.
+        if (loss.checkpoint.sequence != 1 + 2 * loss.closed_count or loss.entry_blocker
+                or report.position is not None or report.trade is not None
                 or report.exit_request is not None or report.status != "entry_pending"
                 or report.latest_pending_news.asof_ms != position.entry_ms
                 or not report.latest_pending_news.clear):
@@ -174,7 +185,27 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
                     or halt_status(self.monitor) != "persistent_halt"):
                 self._reject("final_fixture_check_failed")
                 return False
-            return super()._before_fill(position)
+            return self._reserve(position)
+
+
+class _ContinuousCase(_GeneratedCase):
+    @contextmanager
+    def _settling(self, position):
+        # Keep the original stress envelope for sizing, review and policy hashes.
+        original = self._costs
+        self._costs = continuous.settlement(position, original)
+        try:
+            yield
+        finally:
+            self._costs = original
+
+    def _reserve(self, position):
+        with self._settling(position):
+            return super()._reserve(position)
+
+    def _close(self, quote):
+        with self._settling(self._position):
+            super()._close(quote)
 
 
 class _VirtualCase(_GeneratedCase):
@@ -211,8 +242,9 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                 or not plan["issued_ms"] <= now.utc_ms < plan["expires_ms"]
                 or plan["expires_ms"] - plan["issued_ms"] != release.MAX_PLAN_MS):
             raise ValueError("invalid or expired fixture window")
+        ledger = continuous if "capital" in scope else virtual
         if account_ref is not None:
-            virtual.claim(account_ref, scope, expected_plan_sha256)
+            ledger.claim(account_ref, scope, expected_plan_sha256)
         os.mkdir("attempt", 0o700, dir_fd=fd)
         os.fsync(fd)
         with _directory("attempt", parent=fd) as attempt:
@@ -227,6 +259,8 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                 bindings.append(_binding(monitor, m))
 
             def verify(*, terminal=False):
+                if "capital" in scope:
+                    continuous.check_pending(account_ref, scope, expected_plan_sha256)
                 for binding in bindings:
                     path = Path(binding["path"])
                     with _directory(_root(path)) as current:
@@ -242,7 +276,9 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                     raise ValueError("changed fixture evidence")
 
             verify()
-            engine = _VirtualCase if account_ref is not None else _GeneratedCase
+            engine = _GeneratedCase
+            if account_ref is not None:
+                engine = _ContinuousCase if "capital" in scope else _VirtualCase
             case = engine(PRIMARY, cfg.costs, cfg.timing, tape.timeline,
                           journal=journal, case_id=plan["case_id"])
             case.verify, case.monitor, case.expires_ms = verify, monitor, plan["expires_ms"]
@@ -255,7 +291,9 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                     report = case.update_m1(event, asof_ms=event.available_ms)
                 elif type(event) is TimedQuote:
                     case.quote = event
-                    if account_ref is not None:
+                    if "capital" in scope:
+                        account = continuous.account(event.available_ms, scope["capital"])
+                    elif account_ref is not None:
                         account = virtual.account(event.available_ms, scope["virtual"])
                     else:
                         account = replace(_account(event.available_ms), equity=equity,
@@ -269,10 +307,12 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
             verify(terminal=True)
             loss = journal.snapshot()
             closed = report.status == "closed"
+            opening = scope["loss_snapshot"]
             if (report.status not in ("closed", "entry_rejected") or report.position is not None
                     or report.loss_journal_fault or loss.active_case_id is not None
-                    or loss != report.loss_snapshot or loss.closed_count != int(closed)
-                    or loss.checkpoint.sequence != (3 if closed else 1)
+                    or loss != report.loss_snapshot or loss.closed_count != opening["closed_count"] + int(closed)
+                    or loss.checkpoint.sequence != opening["checkpoint"]["sequence"] + 2 * int(closed)
+                    or (not closed and asdict(loss) != opening)
                     or closed != (report.trade is not None)
                     or (closed and case.review_status != "fixture_review_eligible_halted")):
                 raise ValueError("unresolved generated case")
@@ -280,15 +320,18 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                            review=case.review_status, evidence=case.evidence,
                            equity_usd=scope["equity"], checkpoint=asdict(loss.checkpoint),
                            trade=_trade_values(report.trade) if closed else None)
-            if account_ref is not None:
+            if "capital" in scope:
+                receipt["equity_usd"] = scope["capital"]["balance_usd"]
+                continuous.bind(account_ref, scope, receipt, loss)
+            elif account_ref is not None:
                 receipt["minimum"] = case.minimum
                 receipt["virtual_previous"] = account_ref.checkpoint
                 receipt["virtual_checkpoint"] = virtual.next_checkpoint(account_ref, scope, receipt)
             _write(attempt, "terminal.json", receipt)
             _read(attempt, "terminal.json", expected=receipt)
             if account_ref is not None:
-                virtual.finish(account_ref, scope, receipt)
-                virtual.verify_final(account_ref, scope, receipt)
+                ledger.finish(account_ref, scope, receipt)
+                ledger.verify_final(account_ref, scope, receipt)
             return receipt
 
 
@@ -313,7 +356,11 @@ def recover(root, *, expected_plan_sha256, expected_receipt_sha256, account_ref=
                     and _read(attempt, "begin.json") == begin
                     and release.identity(receipt) == expected_receipt_sha256
                     and all(receipt[k] == v for k, v in begin.items())):
-                if "virtual" in saved["scope"]:
+                if "capital" in saved["scope"]:
+                    if type(account_ref) is not continuous.CapitalRef:
+                        raise ValueError("missing continuous account binding")
+                    continuous.verify_final(account_ref, saved["scope"], receipt)
+                elif "virtual" in saved["scope"]:
                     if type(account_ref) is not virtual.AccountRef:
                         raise ValueError("missing account binding")
                     virtual.verify_final(account_ref, saved["scope"], receipt)
