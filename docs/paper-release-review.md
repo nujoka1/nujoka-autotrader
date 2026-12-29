@@ -6,9 +6,8 @@ authorize paper/demo/live operation, or add a broker adapter. It is deliberately
 stacked over the consolidated validation candidate, not merged into it.
 
 The current deny-only supervisor and persistent pullback runtime remain
-unchanged. A separate future fixture runner must implement durable one-shot
-consumption before attempting any simulated fill; no existing path is wired
-to this review result.
+unchanged. The separate paper_fixture module consumes eligibility for a
+generated hypothetical round trip only. It cannot rearm the supervisor.
 
 ## Conditions
 
@@ -42,19 +41,43 @@ no replay protection is claimed from a plan hash or prior_attempt flag.
 Existing strategy selection/market suitability, confirmation, calendar,
 loss accounting, fill and protective-exit checks must remain independent.
 
-## Trust boundary and next implementation
+## Generated one-shot integration
 
-The observations, clock, halt/attempt state and artifact hashes are
-caller-supplied test values; the signature proves agreement of test keys
-over the plan, not the origin, freshness, or truth of those observations.
-The policy does not measure the runtime, journal files or environment or
-launch an independent child. Signatures are for the plan only. Real identity
-custody, durable exclusive claim, binding to measured runtime and revalidated
-journal, fresh independently sampled challenge and full gross reconciliation,
-invalidation on interruption and verified terminal accounting must be wired
-before any positive simulated entry. No rearm of an existing halted store,
-live/demo broker or trading authorization is included.
+The policy alone accepts caller-supplied observations. The paper_fixture
+runner constructs them from one generated tape, the strategy's actual
+pending news check, account, quote, stressed sizing and owned journal.
+It has no external market stream or order adapter. Run the integration tests
+from the repository root on Linux with OpenSSL available:
 
-Tests use ephemeral keys, genuine signature verification and typed synthetic
-observations, test both passing diagnostics and fail-closed cases, and retain
-the halt. Existing protected tests and risk limits are unchanged.
+    python -B -m unittest discover -s tests -p 'test_paper_fixture.py' -v
+
+Provision an empty private runtime directory and a fresh, separate two-loss
+fixture journal. The caller retains the returned plan digest and trust digest
+outside the store. Two ephemeral fixture signers sign the exact plan. Both
+keys in the tests belong to the test harness. They establish no independent
+human approval. The runner checks the signed plan, source file hashes,
+runtime and journal identities and record chain. An exclusive attempt
+directory and synced begin record precede strategy replay. One attempt per
+intact root, including on rejection or interruption. Recreating a store is
+outside this guarantee. Never delete a claim to retry.
+
+Gross flatness is scoped to this newly created simulation. It has a single
+position slot, no external orders, no pending exit, and a verified genesis
+journal with no reservations or closes. No recovered account or external
+ledger can enter this path. The fixture starts with USD 100 or USD 10000,
+1,000 minimum units and the unchanged default limits. It has no continuous
+capital model. A fresh local child is challenged at the proposed entry.
+The child's role ends after checking the pre-fill decision and reservation.
+It is not a continuous watchdog. The halt stays set. Generated quote and
+account ages are preserved relative to host observation time for review.
+The original event clock still governs strategy, news and protective exits.
+A second stressed sizing check must agree before the journal reservation.
+
+A completed receipt requires verified terminal accounting and no unresolved
+reservation. Retain its digest separately. Recovery acknowledges exact pinned
+receipt bytes and halt evidence only. It cannot resume, reconcile an external
+position, certify the current journal, or release any permissions. Missing
+pins or interrupted writes require review. The fixture assumes trusted local
+code, ancestors and cooperative storage. Source hashes do not attest loaded
+code. Same-user rollback, malicious replacement, crash durability under power
+loss, historical performance and real account suitability remain unverified.
