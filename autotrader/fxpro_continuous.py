@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 
+from . import fxpro_exit_stress as stress
 from . import fxpro_virtual as fx
 from .paper_release_policy import identity, _hex
 from .pullback_denial import _directory, _read, _write
@@ -25,10 +26,11 @@ class CapitalRef:
 
 
 def _genesis(root, fd, scenario, storage, loss):
-    _indices(0, scenario)
+    _, cfg = _indices(0, scenario)
     _hex(storage)
     _hex(loss)
-    return dict(protocol="continuous_generated_usd_v1", binding=_binding(root, fd),
+    return dict(protocol="continuous_generated_usd_v2", binding=_binding(root, fd),
+                exit_stress=asdict(stress.allowance(cfg.costs, cfg.timing)),
                 scenario=scenario, storage=storage, loss=loss, initial=INITIAL,
                 profile=identity(dict(fx.PROFILE, initial_usd=INITIAL)),
                 policy=identity(asdict(Policy())))
@@ -80,8 +82,11 @@ def _replay(ref, fd, scene, scenario, pending=None):
         raise ValueError("wrong account genesis")
     head, loss = identity(base), base["loss"]
     state = _state(INITIAL, INITIAL, 0)
+    review_required = False
     names = {"account.json"}
     for i in range(scene):
+        if review_required:
+            raise ValueError("account advanced past exit stress breach")
         first, last = f"{i}.begin", f"{i}.end"
         names.update((first, last))
         begin = _read(fd, first)
@@ -90,11 +95,13 @@ def _replay(ref, fd, scene, scenario, pending=None):
         end = _read(fd, last)
         _hex(end["receipt"])
         _hex(end["loss"])
-        if (set(end) != {"begin", "receipt", "status", "net", "capital", "loss"}
+        if (set(end) != {"begin", "receipt", "status", "net", "capital", "loss", "review_required"}
+                or type(end["review_required"]) is not bool
                 or end["begin"] != identity(begin) or end["status"] not in ("closed", "entry_rejected")
                 or (end["status"] == "entry_rejected" and
                     (end["net"] != "0" or end["loss"] != loss))):
             raise ValueError("invalid account outcome")
+        review_required = end["review_required"]
         state = _advance(state, end["net"])
         if state != end["capital"]:
             raise ValueError("inconsistent capital")
@@ -104,7 +111,8 @@ def _replay(ref, fd, scene, scenario, pending=None):
         _read(fd, f"{scene}.begin", expected=pending)
     if set(os.listdir(fd)) != names or head != ref.checkpoint:
         raise ValueError("interrupted, stale or out-of-order account")
-    return dict(checkpoint=head, storage=base["storage"], loss=loss, **state)
+    return dict(checkpoint=head, storage=base["storage"], loss=loss,
+                review_required=review_required, **state)
 
 
 def inspect(ref, scene, scenario, context):
@@ -113,6 +121,8 @@ def inspect(ref, scene, scenario, context):
         raise ValueError("one generated case per increasing UTC day required")
     with _directory(_root(ref.root)) as fd:
         state = _replay(ref, fd, scene, scenario)
+    if state["review_required"]:
+        raise ValueError("exit stress breach requires review")
     if (state["storage"] != identity(context["loss_storage"])
             or state["loss"] != identity(context["loss_snapshot"])):
         raise ValueError("account and loss history disagree")
@@ -162,6 +172,7 @@ def _outcome(ref, scope, receipt):
     trade = receipt["trade"]
     net = "0" if trade is None else trade["net_usd"]
     return dict(begin=identity(begin), receipt=identity(core), status=receipt["status"],
+                review_required=receipt["exit_stress"]["review_required"],
                 net=net, capital=_advance(scope["capital"], net), loss=receipt["loss_sha256"])
 
 
