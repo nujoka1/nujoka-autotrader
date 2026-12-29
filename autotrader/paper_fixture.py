@@ -10,6 +10,7 @@ from . import fxpro_continuous as continuous
 from . import fxpro_virtual as virtual
 from . import fxpro_exit_stress as stress
 from . import paper_release_policy as release
+from . import pullback_warehouse as warehouse
 from .market_conditions import TimedQuote
 from .momentum_pullback import CompletedMid
 from .pullback_denial import _directory, _read, _write
@@ -35,6 +36,7 @@ FLAGS = dict(synthetic_only=True, trading_authorized=False, paper_authorized=Fal
 def _implementation():
     hashes = _source_hashes()
     for name in ("paper_fixture", "fxpro_virtual", "fxpro_continuous", "fxpro_exit_stress",
+                 "pullback_warehouse", "research_replay", "warehouse", "candle_store", "price_units",
                  "paper_release_policy", "pullback_denial",
                  "pullback_runtime", "supervisor_channel", "supervisor_health",
                  "supervisor_runtime", "supervisor_process", "supervisor_interlock",
@@ -44,11 +46,19 @@ def _implementation():
     return release.identity(hashes)
 
 
-def _scope(root, fd, scene, scenario, equity, journal, account_ref):
+def _scope(root, fd, scene, scenario, equity, journal, account_ref, warehouse_fixture):
     if type(equity) is not int or equity not in (100, continuous.INITIAL, 10000):
         raise ValueError("unsupported generated equity")
     sc, cfg = _indices(scene, scenario)
-    tape = generate(sc, cfg)
+    if type(warehouse_fixture) is not bool:
+        raise ValueError("explicit generated replay mode required")
+    if equity == continuous.INITIAL:
+        if (type(account_ref) is not continuous.CapitalRef
+                or account_ref.warehouse_fixture is not warehouse_fixture):
+            raise ValueError("wrong continuous replay source")
+    elif warehouse_fixture and account_ref is not None:
+        raise ValueError("warehouse replay requires isolated or dedicated continuous fixture")
+    tape = warehouse.generate_replay(scene, scenario) if warehouse_fixture else generate(sc, cfg)
     context = _journal_context(journal)
     loss = journal.snapshot()
     if (loss.mode != "two_loss_latch" or loss.last_ms > tape.events[0].available_ms
@@ -73,6 +83,9 @@ def _scope(root, fd, scene, scenario, equity, journal, account_ref):
         if equity != 100:
             raise ValueError("virtual account requires USD 100")
         scope["virtual"] = virtual.inspect(account_ref, scene, scenario)
+    if warehouse_fixture:
+        scope["protocol"] = warehouse.PROTOCOL
+        scope["warehouse"] = tape.evidence
     return scope, tape, cfg
 
 
@@ -83,14 +96,16 @@ def _fields(scope):
                 implementation_sha256=scope["implementation_sha256"])
 
 
-def provision(root, *, journal, scene, scenario, equity, trust_sha256, account_ref=None):
+def provision(root, *, journal, scene, scenario, equity, trust_sha256, account_ref=None,
+              warehouse_fixture=False):
     """Return the exact plan for two fixture signers. Keep its digest separately."""
     release._hex(trust_sha256)
     root = _root(root)
     with _directory(root) as fd:
         if os.listdir(fd):
             raise ValueError("fresh private directory required")
-        scope, _, _ = _scope(root, fd, scene, scenario, equity, journal, account_ref)
+        scope, _, _ = _scope(root, fd, scene, scenario, equity, journal, account_ref,
+                             warehouse_fixture)
         now = read_clock()
         plan = dict(protocol=release.PROTOCOL, mode="synthetic_paper_only",
                     **_fields(scope), policy_sha256=release.identity(asdict(Policy())),
@@ -275,7 +290,8 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
         plan, original = saved["plan"], saved["scope"]
         _validate(envelope, trust, expected_trust_sha256, plan, expected_plan_sha256)
         scope, tape, cfg = _scope(root, fd, original["scene"], original["scenario"],
-                                  original["equity"], journal, account_ref)
+                                  original["equity"], journal, account_ref,
+                                  original["protocol"] == warehouse.PROTOCOL)
         if (scope != original or any(plan[k] != v for k, v in _fields(scope).items())
                 or plan["loss_sha256"] != release.identity(scope["loss_snapshot"])):
             raise ValueError("fixture scope changed")
@@ -365,6 +381,10 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                            review=case.review_status, evidence=case.evidence,
                            equity_usd=scope["equity"], checkpoint=asdict(loss.checkpoint),
                            trade=_trade_values(report.trade) if closed else None)
+            if "warehouse" in scope:
+                receipt["warehouse"] = scope["warehouse"]
+                receipt["strategy"] = "eurusd_momentum_pullback_primary"
+                receipt["tape_sha256"] = scope["tape_sha256"]
             if "capital" in scope:
                 receipt["equity_usd"] = scope["capital"]["balance_usd"]
                 receipt["exit_stress"] = dict(
