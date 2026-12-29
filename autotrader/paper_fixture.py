@@ -5,6 +5,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 
+from . import fxpro_virtual as virtual
 from . import paper_release_policy as release
 from .market_conditions import TimedQuote
 from .momentum_pullback import CompletedMid
@@ -30,7 +31,7 @@ FLAGS = dict(synthetic_only=True, trading_authorized=False, paper_authorized=Fal
 
 def _implementation():
     hashes = _source_hashes()
-    for name in ("paper_fixture", "paper_release_policy", "pullback_denial",
+    for name in ("paper_fixture", "fxpro_virtual", "paper_release_policy", "pullback_denial",
                  "pullback_runtime", "supervisor_channel", "supervisor_health",
                  "supervisor_runtime", "supervisor_process", "supervisor_interlock",
                  "supervisor_recovery", "risk_receipt", "signed_trial_review"):
@@ -39,7 +40,7 @@ def _implementation():
     return release.identity(hashes)
 
 
-def _scope(root, fd, scene, scenario, equity, journal):
+def _scope(root, fd, scene, scenario, equity, journal, account_ref):
     if type(equity) is not int or equity not in (100, 10000):
         raise ValueError("unsupported generated equity")
     sc, cfg = _indices(scene, scenario)
@@ -57,6 +58,10 @@ def _scope(root, fd, scene, scenario, equity, journal):
                  specification_sha256=release.identity(specification()),
                  candidate_sha256=candidate, tape_sha256=tape.sha256,
                  implementation_sha256=_implementation())
+    if account_ref is not None:
+        if equity != 100:
+            raise ValueError("virtual account requires USD 100")
+        scope["virtual"] = virtual.inspect(account_ref, scene, scenario)
     return scope, tape, cfg
 
 
@@ -67,14 +72,14 @@ def _fields(scope):
                 implementation_sha256=scope["implementation_sha256"])
 
 
-def provision(root, *, journal, scene, scenario, equity, trust_sha256):
+def provision(root, *, journal, scene, scenario, equity, trust_sha256, account_ref=None):
     """Return the exact plan for two fixture signers. Keep its digest separately."""
     release._hex(trust_sha256)
     root = _root(root)
     with _directory(root) as fd:
         if os.listdir(fd):
             raise ValueError("fresh private directory required")
-        scope, _, _ = _scope(root, fd, scene, scenario, equity, journal)
+        scope, _, _ = _scope(root, fd, scene, scenario, equity, journal, account_ref)
         now = read_clock()
         plan = dict(protocol=release.PROTOCOL, mode="synthetic_paper_only",
                     **_fields(scope), policy_sha256=release.identity(asdict(Policy())),
@@ -172,7 +177,21 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
             return super()._before_fill(position)
 
 
-def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_sha256):
+class _VirtualCase(_GeneratedCase):
+    minimum = None
+
+    def _entry(self, quote, account, prior):
+        super()._entry(quote, account, prior)
+        if self._sizing is not None:
+            self.minimum = virtual.minimum_check(quote, self._confirmation.setup, self._costs)
+
+    def _before_fill(self, position):
+        # A change making the minimum affordable requires settlement support.
+        raise ValueError("unexpected positive sizing on restricted USD 100 profile")
+
+
+def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_sha256,
+        account_ref=None):
     """Consume one signed fixture. Any exception after mkdir leaves it spent."""
     root = _root(root)
     with _directory(root) as fd:
@@ -182,7 +201,7 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
         plan, original = saved["plan"], saved["scope"]
         _validate(envelope, trust, expected_trust_sha256, plan, expected_plan_sha256)
         scope, tape, cfg = _scope(root, fd, original["scene"], original["scenario"],
-                                  original["equity"], journal)
+                                  original["equity"], journal, account_ref)
         if (scope != original or any(plan[k] != v for k, v in _fields(scope).items())
                 or plan["loss_sha256"] != release.identity(scope["loss_snapshot"])):
             raise ValueError("fixture scope changed")
@@ -192,6 +211,8 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                 or not plan["issued_ms"] <= now.utc_ms < plan["expires_ms"]
                 or plan["expires_ms"] - plan["issued_ms"] != release.MAX_PLAN_MS):
             raise ValueError("invalid or expired fixture window")
+        if account_ref is not None:
+            virtual.claim(account_ref, scope, expected_plan_sha256)
         os.mkdir("attempt", 0o700, dir_fd=fd)
         os.fsync(fd)
         with _directory("attempt", parent=fd) as attempt:
@@ -221,8 +242,9 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                     raise ValueError("changed fixture evidence")
 
             verify()
-            case = _GeneratedCase(PRIMARY, cfg.costs, cfg.timing, tape.timeline,
-                                  journal=journal, case_id=plan["case_id"])
+            engine = _VirtualCase if account_ref is not None else _GeneratedCase
+            case = engine(PRIMARY, cfg.costs, cfg.timing, tape.timeline,
+                          journal=journal, case_id=plan["case_id"])
             case.verify, case.monitor, case.expires_ms = verify, monitor, plan["expires_ms"]
             case.inputs = dict(envelope=envelope, expected_plan_sha256=expected_plan_sha256,
                                trust=trust, expected_trust_sha256=expected_trust_sha256,
@@ -233,8 +255,12 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                     report = case.update_m1(event, asof_ms=event.available_ms)
                 elif type(event) is TimedQuote:
                     case.quote = event
-                    account = replace(_account(event.available_ms), equity=equity,
-                                      peak_equity=equity, day_start_equity=equity, free_margin=equity)
+                    if account_ref is not None:
+                        account = virtual.account(event.available_ms, scope["virtual"])
+                    else:
+                        account = replace(_account(event.available_ms), equity=equity,
+                                          peak_equity=equity, day_start_equity=equity,
+                                          free_margin=equity)
                     report = case.update_quote(event, account=account)
                 else:
                     raise ValueError("unknown fixture event")
@@ -254,12 +280,19 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                            review=case.review_status, evidence=case.evidence,
                            equity_usd=scope["equity"], checkpoint=asdict(loss.checkpoint),
                            trade=_trade_values(report.trade) if closed else None)
+            if account_ref is not None:
+                receipt["minimum"] = case.minimum
+                receipt["virtual_previous"] = account_ref.checkpoint
+                receipt["virtual_checkpoint"] = virtual.next_checkpoint(account_ref, scope, receipt)
             _write(attempt, "terminal.json", receipt)
             _read(attempt, "terminal.json", expected=receipt)
+            if account_ref is not None:
+                virtual.finish(account_ref, scope, receipt)
+                virtual.verify_final(account_ref, scope, receipt)
             return receipt
 
 
-def recover(root, *, expected_plan_sha256, expected_receipt_sha256):
+def recover(root, *, expected_plan_sha256, expected_receipt_sha256, account_ref=None):
     """Read-only acknowledgment against retained pins. Never retry or promote."""
     try:
         release._hex(expected_plan_sha256)
@@ -280,6 +313,12 @@ def recover(root, *, expected_plan_sha256, expected_receipt_sha256):
                     and _read(attempt, "begin.json") == begin
                     and release.identity(receipt) == expected_receipt_sha256
                     and all(receipt[k] == v for k, v in begin.items())):
+                if "virtual" in saved["scope"]:
+                    if type(account_ref) is not virtual.AccountRef:
+                        raise ValueError("missing account binding")
+                    virtual.verify_final(account_ref, saved["scope"], receipt)
+                elif account_ref is not None:
+                    raise ValueError("unexpected account binding")
                 return dict(status="acknowledged", **FLAGS)
     except (OSError, TypeError, ValueError, KeyError, RecursionError):
         pass
