@@ -11,6 +11,7 @@ from . import fxpro_virtual as virtual
 from . import fxpro_exit_stress as stress
 from . import paper_release_policy as release
 from . import pullback_warehouse as warehouse
+from . import pullback_series
 from .market_conditions import TimedQuote
 from .momentum_pullback import CompletedMid
 from .pullback_denial import _directory, _read, _write
@@ -36,7 +37,7 @@ FLAGS = dict(synthetic_only=True, trading_authorized=False, paper_authorized=Fal
 def _implementation():
     hashes = _source_hashes()
     for name in ("paper_fixture", "fxpro_virtual", "fxpro_continuous", "fxpro_exit_stress",
-                 "pullback_warehouse", "research_replay", "warehouse", "candle_store", "price_units",
+                 "pullback_warehouse", "pullback_series", "research_replay", "warehouse", "candle_store", "price_units",
                  "paper_release_policy", "pullback_denial",
                  "pullback_runtime", "supervisor_channel", "supervisor_health",
                  "supervisor_runtime", "supervisor_process", "supervisor_interlock",
@@ -58,7 +59,10 @@ def _scope(root, fd, scene, scenario, equity, journal, account_ref, warehouse_fi
             raise ValueError("wrong continuous replay source")
     elif warehouse_fixture and account_ref is not None:
         raise ValueError("warehouse replay requires isolated or dedicated continuous fixture")
-    tape = warehouse.generate_replay(scene, scenario) if warehouse_fixture else generate(sc, cfg)
+    if equity == continuous.INITIAL and account_ref.series:
+        tape = pullback_series.replay(scene, scenario)
+    else:
+        tape = warehouse.generate_replay(scene, scenario) if warehouse_fixture else generate(sc, cfg)
     context = _journal_context(journal)
     loss = journal.snapshot()
     if (loss.mode != "two_loss_latch" or loss.last_ms > tape.events[0].available_ms
@@ -440,3 +444,49 @@ def recover(root, *, expected_plan_sha256, expected_receipt_sha256, account_ref=
     except (OSError, TypeError, ValueError, KeyError, RecursionError):
         pass
     return dict(status="blocked_review", **FLAGS)
+
+
+def run_series(roots, *, journal, account_ref, scenario, trust, expected_trust_sha256,
+               review_plan, retain_receipt):
+    """One generated series, with an external signed envelope for each opportunity.
+
+    Both callbacks are test-harness boundaries. No key generation, automatic
+    signature, retry, journal reset or account creation occurs in this runner.
+    """
+    if (type(account_ref) is not continuous.CapitalRef or account_ref.series is not True
+            or account_ref.warehouse_fixture is not True or type(roots) is not tuple
+            or len(roots) != len(pullback_series.SCHEDULE)
+            or not callable(review_plan) or not callable(retain_receipt)):
+        raise ValueError("dedicated series account and review callbacks required")
+    _indices(0, scenario)
+    release._trust(trust, expected_trust_sha256)
+    roots = tuple(_root(root) for root in roots)
+    if len(set(roots)) != len(roots):
+        raise ValueError("distinct runtime directories required")
+    for root in roots:
+        with _directory(root) as fd:
+            if os.listdir(fd):
+                raise ValueError("fresh series runtimes required")
+    ref = account_ref
+    results = []
+    for index, root in enumerate(roots):
+        plan = provision(root, journal=journal, scene=index, scenario=scenario,
+                         equity=continuous.INITIAL, trust_sha256=expected_trust_sha256,
+                         account_ref=ref, warehouse_fixture=True)
+        pin = release.identity(plan)
+        receipt = run(root, journal=journal, envelope=review_plan(dict(plan)),
+                      expected_plan_sha256=pin, trust=trust,
+                      expected_trust_sha256=expected_trust_sha256, account_ref=ref)
+        digest = release.identity(receipt)
+        if retain_receipt(index, pin, digest, receipt["capital_checkpoint"]) is not True:
+            raise ValueError("unacknowledged series checkpoint")
+        ack = recover(root, expected_plan_sha256=pin, expected_receipt_sha256=digest,
+                      account_ref=ref)
+        if ack["status"] != "acknowledged":
+            raise ValueError("series recovery evidence changed")
+        results.append(receipt)
+        if receipt["exit_stress"]["review_required"]:
+            break
+        ref = replace(ref, checkpoint=receipt["capital_checkpoint"])
+    return dict(**FLAGS, receipts=tuple(results), research_accepted=False,
+                review_required=results[-1]["exit_stress"]["review_required"])
