@@ -11,7 +11,7 @@ from . import fxpro_virtual as virtual
 from . import fxpro_exit_stress as stress
 from . import paper_release_policy as release
 from . import pullback_warehouse as warehouse
-from . import pullback_series
+from . import pullback_series, pullback_scan
 from .market_conditions import TimedQuote
 from .momentum_pullback import CompletedMid
 from .pullback_denial import _directory, _read, _write
@@ -37,7 +37,7 @@ FLAGS = dict(synthetic_only=True, trading_authorized=False, paper_authorized=Fal
 def _implementation():
     hashes = _source_hashes()
     for name in ("paper_fixture", "fxpro_virtual", "fxpro_continuous", "fxpro_exit_stress",
-                 "pullback_warehouse", "pullback_series", "research_replay", "warehouse", "candle_store", "price_units",
+                 "pullback_warehouse", "pullback_series", "pullback_scan", "research_replay", "warehouse", "candle_store", "price_units",
                  "paper_release_policy", "pullback_denial",
                  "pullback_runtime", "supervisor_channel", "supervisor_health",
                  "supervisor_runtime", "supervisor_process", "supervisor_interlock",
@@ -59,18 +59,22 @@ def _scope(root, fd, scene, scenario, equity, journal, account_ref, warehouse_fi
             raise ValueError("wrong continuous replay source")
     elif warehouse_fixture and account_ref is not None:
         raise ValueError("warehouse replay requires isolated or dedicated continuous fixture")
-    if equity == continuous.INITIAL and account_ref.series:
+    if equity == continuous.INITIAL and account_ref.scan is not None:
+        tape = pullback_scan.replay(account_ref.scan, scenario)
+    elif equity == continuous.INITIAL and account_ref.series:
         tape = pullback_series.replay(scene, scenario)
     else:
         tape = warehouse.generate_replay(scene, scenario) if warehouse_fixture else generate(sc, cfg)
     context = _journal_context(journal)
     loss = journal.snapshot()
-    if (loss.mode != "two_loss_latch" or loss.last_ms > tape.events[0].available_ms
+    capital = continuous.inspect(account_ref, scene, scenario, context) if equity == continuous.INITIAL else {}
+    cursor = capital.get("cursor", 0)
+    if cursor >= len(tape.events) or capital.get("scan_tape") not in (None, tape.sha256):
+        raise ValueError("intraday tape exhausted or changed")
+    if (loss.mode != "two_loss_latch" or loss.last_ms > tape.events[cursor].available_ms
             or loss.restart_hold or loss.checkpoint.sequence != 1 + 2 * loss.closed_count):
         raise ValueError("invalid fixture loss history")
-    if equity == continuous.INITIAL:
-        capital = continuous.inspect(account_ref, scene, scenario, context)
-    elif loss.closed_count or loss.entry_blocker:
+    if not capital and (loss.closed_count or loss.entry_blocker):
         raise ValueError("fresh two-loss fixture journal required")
     candidate = LossGatedPullbackExecutionCase(
         PRIMARY, cfg.costs, cfg.timing, tape.timeline, journal=journal,
@@ -351,10 +355,17 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                                trust=trust, expected_trust_sha256=expected_trust_sha256,
                                **_fields(scope))
             equity = Decimal(scope["equity"])
-            for event in tape.events:
+            capital = scope.get("capital", {})
+            cursor = capital.get("cursor", 0)
+            gap = None
+            if "cursor" in capital:
+                pullback_scan.restore_detector(case, tape.events, cursor)
+            for end, event in enumerate(tape.events[cursor:], cursor + 1):
                 if type(event) is CompletedMid:
                     report = case.update_m1(event, asof_ms=event.available_ms)
                 elif type(event) is TimedQuote:
+                    if "cursor" in capital and gap is None:
+                        gap = pullback_scan.check_silence(case, event)
                     case.quote = event
                     if "capital" in scope:
                         account = continuous.account(event.available_ms, scope["capital"])
@@ -396,6 +407,11 @@ def run(root, *, journal, envelope, expected_plan_sha256, trust, expected_trust_
                     entry=asdict(case.exit_review) if case.exit_review else None,
                     final=asdict(case.final_review) if case.final_review else None,
                     **stress.outcome(case.limits, case.final_review, report.trade, case.stop_evidence))
+                if "cursor" in capital:
+                    receipt["scan"] = dict(start=cursor, end=end, gap=gap,
+                                           day_start_usd=capital["day_start_usd"])
+                    if gap:
+                        receipt["exit_stress"]["review_required"] = True
                 continuous.bind(account_ref, scope, receipt, loss)
             elif account_ref is not None:
                 receipt["minimum"] = case.minimum
