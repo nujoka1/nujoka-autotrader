@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import fxpro_exit_stress as stress
 from . import fxpro_virtual as fx
+from . import pullback_series
 from .paper_release_policy import identity, _hex
 from .pullback_denial import _directory, _read, _write
 from .pullback_research import _account
@@ -24,15 +25,18 @@ class CapitalRef:
     root: Path
     checkpoint: str
     warehouse_fixture: bool = False
+    series: bool = False
 
 
-def _genesis(root, fd, scenario, storage, loss, warehouse_fixture):
-    if type(warehouse_fixture) is not bool:
+def _genesis(root, fd, scenario, storage, loss, warehouse_fixture, series):
+    if type(warehouse_fixture) is not bool or type(series) is not bool or (series and not warehouse_fixture):
         raise ValueError("explicit fixture selector required")
     _, cfg = _indices(0, scenario)
     _hex(storage)
     _hex(loss)
     protocol = "continuous_warehouse_fixture_v1" if warehouse_fixture else "continuous_generated_usd_v2"
+    if series:
+        protocol = pullback_series.PROTOCOL + "-" + identity(pullback_series.SCHEDULE)
     return dict(protocol=protocol, binding=_binding(root, fd),
                 exit_stress=asdict(stress.allowance(cfg.costs, cfg.timing)),
                 scenario=scenario, storage=storage, loss=loss, initial=INITIAL,
@@ -40,7 +44,7 @@ def _genesis(root, fd, scenario, storage, loss, warehouse_fixture):
                 policy=identity(asdict(Policy())))
 
 
-def initialize(root, *, journal, scenario, warehouse_fixture=False):
+def initialize(root, *, journal, scenario, warehouse_fixture=False, series=False):
     context = _journal_context(journal)
     snap = journal.snapshot()
     if (snap.mode != "two_loss_latch" or snap.entry_blocker or snap.closed_count
@@ -51,9 +55,9 @@ def initialize(root, *, journal, scenario, warehouse_fixture=False):
         if os.listdir(fd):
             raise ValueError("fresh private account required")
         record = _genesis(root, fd, scenario, identity(context["loss_storage"]),
-                          identity(context["loss_snapshot"]), warehouse_fixture)
+                          identity(context["loss_snapshot"]), warehouse_fixture, series)
         _write(fd, "account.json", record)
-        return CapitalRef(root, identity(record), warehouse_fixture)
+        return CapitalRef(root, identity(record), warehouse_fixture, series)
 
 
 def _state(balance, peak, worst):
@@ -81,7 +85,7 @@ def _begin(previous, plan, scene):
 def _replay(ref, fd, scene, scenario, pending=None):
     _hex(ref.checkpoint)
     record = _read(fd, "account.json")
-    base = _genesis(ref.root, fd, scenario, record["storage"], record["loss"], ref.warehouse_fixture)
+    base = _genesis(ref.root, fd, scenario, record["storage"], record["loss"], ref.warehouse_fixture, ref.series)
     if identity(record) != identity(base):
         raise ValueError("wrong account genesis")
     head, loss = identity(base), base["loss"]
@@ -121,7 +125,11 @@ def _replay(ref, fd, scene, scenario, pending=None):
 
 def inspect(ref, scene, scenario, context):
     _indices(scene, scenario)
-    if type(ref) is not CapitalRef or (scene and SCENES[scene-1].day >= SCENES[scene].day):
+    if type(ref) is not CapitalRef:
+        raise ValueError("continuous account required")
+    days = ([day for _, day in pullback_series.SCHEDULE] if ref.series
+            else [sc.day for sc in SCENES])
+    if scene >= len(days) or (scene and days[scene-1] >= days[scene]):
         raise ValueError("one generated case per increasing UTC day required")
     with _directory(_root(ref.root)) as fd:
         state = _replay(ref, fd, scene, scenario)
