@@ -23,7 +23,6 @@ from .pullback_research_tapes import generate
 from .pullback_runtime import _binding, _indices, _journal_context, _root
 from .risk_gate import Policy, Snapshot
 from .sizing import decimal_exact
-from .stressed_sizing import assess_stressed
 from .supervisor_channel import SupervisorChannel
 from .supervisor_health import Heartbeat
 from .supervisor_interlock import halt_status, persist_halt
@@ -209,8 +208,7 @@ class _GeneratedCase(LossGatedPullbackExecutionCase):
             age = now.monotonic_ms - observed.monotonic_ms
             elapsed = now.utc_ms - observed.utc_ms
             current = replace(snapshot, halted=False, now_ms=now.utc_ms)
-            sizing = assess_stressed(current, Policy(), self._costs,
-                                     symbol="EURUSD", account_currency="USD")
+            sizing = self._entry_sizing(current)
             if (now.boot != observed.boot or now.utc_ms >= self.expires_ms
                     or not 0 <= age <= 2000 or not 0 <= elapsed <= 2000
                     or abs(age - elapsed) > 1000 or sizing != position.sizing
@@ -228,6 +226,13 @@ class _ContinuousCase(_GeneratedCase):
     final_review = None
     first_stop = None
     stop_evidence = None
+
+    def _entry_sizing(self, snapshot):
+        sizing = stress.unified(snapshot, Policy(), self._costs, self._timing, self.limits)
+        reason = sizing.risk.reason
+        if self.exit_review is None and reason.startswith("exit_stress_"):
+            self.exit_review = stress.Review(False, reason.removeprefix("exit_stress_"), None)
+        return sizing
 
     def _exit_budget(self, position, snapshot, *, final):
         review = stress.check(snapshot, position, self._costs, self._timing, self.limits)

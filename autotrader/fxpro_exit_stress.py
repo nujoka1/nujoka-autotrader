@@ -33,12 +33,40 @@ class Review:
     stressed_loss_usd: str | None
 
 
-def check(snapshot, position, costs, timing, signed):
-    """Veto a proposed size unless the additional stress admits the same size."""
+def _overlay(costs, timing, signed):
     limits = allowance(costs, timing)
     if limits != signed:
         raise ValueError("changed exit stress assumptions")
-    overlay = replace(costs, stop_gap_points=limits.gap_points + limits.latency_points)
+    return replace(costs, stop_gap_points=limits.gap_points + limits.latency_points)
+
+
+def unified(snapshot, policy, costs, timing, signed):
+    """Keep entry loss attribution at the largest exit-safe grid size."""
+    overlay = _overlay(costs, timing, signed)
+    entry = assess_stressed(snapshot, policy, costs, symbol="EURUSD", account_currency="USD")
+    if not entry.risk.allowed:
+        return entry
+    # The overlay only increases loss per unit. All other limits are identical.
+    exit_size = assess_stressed(snapshot, policy, overlay, symbol="EURUSD", account_currency="USD")
+    if not exit_size.risk.allowed:
+        denied = replace(exit_size.risk, reason="exit_stress_" + exit_size.risk.reason)
+        return replace(exit_size, risk=denied)
+    units = exit_size.risk.units
+    if units > entry.risk.units:
+        raise ValueError("exit overlay increased size")
+    if units == entry.risk.units:
+        return entry
+    # Recompute fixed and variable losses, never scale a prior loss estimate.
+    capped = replace(policy, max_units=units)
+    result = assess_stressed(snapshot, capped, costs, symbol="EURUSD", account_currency="USD")
+    if not result.risk.allowed or result.risk.units != units:
+        raise ValueError("inconsistent joint size")
+    return result
+
+
+def check(snapshot, position, costs, timing, signed):
+    """Independently require the same size before review and reservation."""
+    overlay = _overlay(costs, timing, signed)
     result = assess_stressed(snapshot, Policy(), overlay, symbol="EURUSD", account_currency="USD")
     if not result.risk.allowed:
         return Review(False, result.risk.reason, None)
