@@ -256,6 +256,10 @@ class PullbackExecutionCase:
             self._time_exit(asof_ms)
         return self.report()
 
+    def _entry_sizing(self, snapshot):
+        return assess_stressed(snapshot, RISK_POLICY, self._costs,
+                               symbol="EURUSD", account_currency="USD")
+
     def _entry(self, quote, account, prior):
         setup = self._confirmation.setup
         side, now = setup.side, quote.available_ms
@@ -308,8 +312,7 @@ class PullbackExecutionCase:
                         decimal_exact(self._costs.base_extra),now,min(quote.bid_ms,quote.ask_ms),
                         account.available_ms,account.reconciled,account.demo,
                         account.halted,account.flat)
-        self._sizing = assess_stressed(snap,RISK_POLICY,self._costs,
-                                      symbol="EURUSD",account_currency="USD")
+        self._sizing = self._entry_sizing(snap)
         if not self._sizing.risk.allowed:
             self._reject(self._sizing.risk.reason)
             return
