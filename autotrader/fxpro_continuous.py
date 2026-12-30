@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import fxpro_exit_stress as stress
 from . import fxpro_virtual as fx
-from . import pullback_series
+from . import pullback_series, pullback_scan
 from .paper_release_policy import identity, _hex
 from .pullback_denial import _directory, _read, _write
 from .pullback_research import _account
@@ -26,9 +26,10 @@ class CapitalRef:
     checkpoint: str
     warehouse_fixture: bool = False
     series: bool = False
+    scan: str | None = None
 
 
-def _genesis(root, fd, scenario, storage, loss, warehouse_fixture, series):
+def _genesis(root, fd, scenario, storage, loss, warehouse_fixture, series, scan):
     if type(warehouse_fixture) is not bool or type(series) is not bool or (series and not warehouse_fixture):
         raise ValueError("explicit fixture selector required")
     _, cfg = _indices(0, scenario)
@@ -37,6 +38,10 @@ def _genesis(root, fd, scenario, storage, loss, warehouse_fixture, series):
     protocol = "continuous_warehouse_fixture_v1" if warehouse_fixture else "continuous_generated_usd_v2"
     if series:
         protocol = pullback_series.PROTOCOL + "-" + identity(pullback_series.SCHEDULE)
+    if scan is not None:
+        if not series or type(scan) is not str or scan not in pullback_scan.MODES:
+            raise ValueError("invalid intraday mode")
+        protocol = pullback_scan.PROTOCOL + "-" + scan
     return dict(protocol=protocol, binding=_binding(root, fd),
                 exit_stress=asdict(stress.allowance(cfg.costs, cfg.timing)),
                 scenario=scenario, storage=storage, loss=loss, initial=INITIAL,
@@ -44,7 +49,7 @@ def _genesis(root, fd, scenario, storage, loss, warehouse_fixture, series):
                 policy=identity(asdict(Policy())))
 
 
-def initialize(root, *, journal, scenario, warehouse_fixture=False, series=False):
+def initialize(root, *, journal, scenario, warehouse_fixture=False, series=False, scan=None):
     context = _journal_context(journal)
     snap = journal.snapshot()
     if (snap.mode != "two_loss_latch" or snap.entry_blocker or snap.closed_count
@@ -55,9 +60,9 @@ def initialize(root, *, journal, scenario, warehouse_fixture=False, series=False
         if os.listdir(fd):
             raise ValueError("fresh private account required")
         record = _genesis(root, fd, scenario, identity(context["loss_storage"]),
-                          identity(context["loss_snapshot"]), warehouse_fixture, series)
+                          identity(context["loss_snapshot"]), warehouse_fixture, series, scan)
         _write(fd, "account.json", record)
-        return CapitalRef(root, identity(record), warehouse_fixture, series)
+        return CapitalRef(root, identity(record), warehouse_fixture, series, scan)
 
 
 def _state(balance, peak, worst):
@@ -85,13 +90,17 @@ def _begin(previous, plan, scene):
 def _replay(ref, fd, scene, scenario, pending=None):
     _hex(ref.checkpoint)
     record = _read(fd, "account.json")
-    base = _genesis(ref.root, fd, scenario, record["storage"], record["loss"], ref.warehouse_fixture, ref.series)
+    base = _genesis(ref.root, fd, scenario, record["storage"], record["loss"], ref.warehouse_fixture, ref.series, ref.scan)
     if identity(record) != identity(base):
         raise ValueError("wrong account genesis")
     head, loss = identity(base), base["loss"]
     state = _state(INITIAL, INITIAL, 0)
     review_required = False
     names = {"account.json"}
+    cursor, tape = 0, None
+    keys = {"begin", "receipt", "status", "net", "capital", "loss", "review_required"}
+    if ref.scan:
+        keys.update(("cursor", "scan_tape"))
     for i in range(scene):
         if review_required:
             raise ValueError("account advanced past exit stress breach")
@@ -103,12 +112,18 @@ def _replay(ref, fd, scene, scenario, pending=None):
         end = _read(fd, last)
         _hex(end["receipt"])
         _hex(end["loss"])
-        if (set(end) != {"begin", "receipt", "status", "net", "capital", "loss", "review_required"}
+        if (set(end) != keys
                 or type(end["review_required"]) is not bool
                 or end["begin"] != identity(begin) or end["status"] not in ("closed", "entry_rejected")
                 or (end["status"] == "entry_rejected" and
                     (end["net"] != "0" or end["loss"] != loss))):
             raise ValueError("invalid account outcome")
+        if ref.scan:
+            _hex(end["scan_tape"])
+            if (type(end["cursor"]) is not int or end["cursor"] <= cursor
+                    or tape not in (None, end["scan_tape"])):
+                raise ValueError("invalid intraday continuation")
+            cursor, tape = end["cursor"], end["scan_tape"]
         review_required = end["review_required"]
         state = _advance(state, end["net"])
         if state != end["capital"]:
@@ -119,6 +134,8 @@ def _replay(ref, fd, scene, scenario, pending=None):
         _read(fd, f"{scene}.begin", expected=pending)
     if set(os.listdir(fd)) != names or head != ref.checkpoint:
         raise ValueError("interrupted, stale or out-of-order account")
+    if ref.scan:
+        state.update(cursor=cursor, scan_tape=tape, day_start_usd=str(INITIAL))
     return dict(checkpoint=head, storage=base["storage"], loss=loss,
                 review_required=review_required, **state)
 
@@ -129,7 +146,7 @@ def inspect(ref, scene, scenario, context):
         raise ValueError("continuous account required")
     days = ([day for _, day in pullback_series.SCHEDULE] if ref.series
             else [sc.day for sc in SCENES])
-    if scene >= len(days) or (scene and days[scene-1] >= days[scene]):
+    if scene >= len(days) or (not ref.scan and scene and days[scene-1] >= days[scene]):
         raise ValueError("one generated case per increasing UTC day required")
     with _directory(_root(ref.root)) as fd:
         state = _replay(ref, fd, scene, scenario)
@@ -146,7 +163,7 @@ def account(now_ms, binding):
     return replace(_account(now_ms), minimum_units=D(fx.PROFILE["minimum"]),
                    step_units=D(fx.PROFILE["step"]), maximum_units=D(fx.PROFILE["maximum"]),
                    margin_rate=decimal_exact(F(1, fx.PROFILE["first_tier_leverage"])),
-                   equity=balance, free_margin=balance, day_start_equity=balance,
+                   equity=balance, free_margin=balance, day_start_equity=D(binding.get("day_start_usd", balance)),
                    peak_equity=D(binding["peak_usd"]))
 
 
@@ -185,7 +202,9 @@ def _outcome(ref, scope, receipt):
     net = "0" if trade is None else trade["net_usd"]
     return dict(begin=identity(begin), receipt=identity(core), status=receipt["status"],
                 review_required=receipt["exit_stress"]["review_required"],
-                net=net, capital=_advance(scope["capital"], net), loss=receipt["loss_sha256"])
+                net=net, capital=_advance(scope["capital"], net), loss=receipt["loss_sha256"],
+                **(dict(cursor=receipt["scan"]["end"], scan_tape=scope["tape_sha256"])
+                   if ref.scan else {}))
 
 
 def bind(ref, scope, receipt, loss):
